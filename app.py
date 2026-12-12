@@ -1110,30 +1110,30 @@ with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_stat
     # --- Instant Preset Checkboxes ---
     with st.container(border=True):
         st.checkbox(
-            "All Schedule (08–17)",
+            "All Schedule",
             key="preset_all",
             on_change=on_range_preset_change,
             args=("preset_all",),
         )
         st.checkbox(
-            "Morning Schedule (till 13)",
+            "Morning Schedule",
             key="preset_morning",
             on_change=on_range_preset_change,
             args=("preset_morning",),
         )
         st.checkbox(
-            "Evening Schedule (13–17)",
+            "Evening Schedule",
             key="preset_evening",
             on_change=on_range_preset_change,
             args=("preset_evening",),
         )
         st.checkbox(
-            "Except Monday 8 & 9",
+            "Monday Until 9:50 AM",
             key="preset_except_mon",
             on_change=on_except_mon_change,
         )
         st.checkbox(
-            "Monday Only 8 & 9",
+            "Monday Only from 11AM",
             key="preset_only_mon",
             on_change=on_only_mon_change,
         )
