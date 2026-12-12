@@ -922,295 +922,291 @@ if parsed_df.empty:
 # =========================================================================================================================
 # =========================================================================================================================
 # ==========================================
-# SECTION 9: TIME & DAY FILTERS
+# 9. PURE NATIVE STREAMLIT FILTERS (Checkboxes + Fixed Exceptions)
 # ==========================================
-import re
-import streamlit as st
+for exp_key in ["exp_day", "exp_avail", "exp_halls", "exp_teachers"]:
+    if exp_key not in st.session_state:
+        st.session_state[exp_key] = False
 
-st.subheader("9. Time & Day Preferences")
+# Initialize preset checkboxes and per-day filter states once
+for preset_key in [
+    "preset_all",
+    "preset_morning",
+    "preset_evening",
+    "preset_except_mon",
+    "preset_only_mon",
+]:
+    if preset_key not in st.session_state:
+        st.session_state[preset_key] = False
 
-DAYS_MAP = {
-    1: "Sunday",
-    2: "Monday",
-    3: "Tuesday",
-    4: "Wednesday",
-    5: "Thursday",
-}
+for d_init in range(1, 6):
+    if f"chk_{d_init}" not in st.session_state:
+        st.session_state[f"chk_{d_init}"] = True
+    if f"slide_{d_init}" not in st.session_state:
+        st.session_state[f"slide_{d_init}"] = (8, 12)
+    if f"txt_{d_init}" not in st.session_state:
+        st.session_state[f"txt_{d_init}"] = ""
 
-RANGE_PRESETS = {
-    "preset_all": (8, 17),
-    "preset_morning": (8, 13),
-    "preset_evening": (13, 17),
-}
-
-DAY_OFF_PRESETS = {
-    "preset_no_tue": 3,
-    "preset_no_wed": 4,
-    "preset_no_thu": 5,
-}
-
-# --- Session State Initialization ---
-st.session_state.setdefault("preset_all", True)
-st.session_state.setdefault("preset_morning", False)
-st.session_state.setdefault("preset_evening", False)
-
-for key in DAY_OFF_PRESETS:
-    st.session_state.setdefault(key, False)
-
-st.session_state.setdefault("preset_only_mon", False)
-st.session_state.setdefault("preset_except_mon", False)
-
-for d in DAYS_MAP:
-    st.session_state.setdefault(f"chk_{d}", True)
-    st.session_state.setdefault(f"slide_{d}", (8, 17))
-    st.session_state.setdefault(f"txt_{d}", "")
+if "prev_slide_2" not in st.session_state:
+    st.session_state["prev_slide_2"] = (8, 12)
 
 
-# --- Helpers ---
-def _get_base_range() -> tuple[int, int]:
-    if st.session_state.preset_morning:
-        return RANGE_PRESETS["preset_morning"]
-    if st.session_state.preset_evening:
-        return RANGE_PRESETS["preset_evening"]
-    return RANGE_PRESETS["preset_all"]
-
-
-def _sync_monday_slider() -> None:
-    base_start, base_end = _get_base_range()
-    if st.session_state.preset_only_mon:
-        st.session_state.chk_2 = True
-        st.session_state.slide_2 = (8, 9)
-    elif st.session_state.preset_except_mon:
-        st.session_state.chk_2 = True
-        st.session_state.slide_2 = (max(11, base_start), max(11, base_end))
-    else:
-        st.session_state.slide_2 = (base_start, base_end)
-
-
-def parse_exception_hours(raw_text: str) -> set[int]:
-    if not raw_text or not str(raw_text).strip():
+def parse_exception_hours(exception_str):
+    """Parses excepted hours from formats like '8, 9', '8&9', '8 9', '8-10', '8:00', or Arabic numerals."""
+    if not exception_str or not str(exception_str).strip():
         return set()
-
-    # Convert Arabic-Indic / Eastern Arabic numerals to Western digits
-    arabic_digits = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-    cleaned = str(raw_text).translate(arabic_digits).lower()
-
-    # Strip minute portions (e.g., 9:50 -> 9, 11:00 -> 11)
+    arabic_to_western = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    cleaned = str(exception_str).translate(arabic_to_western)
     cleaned = re.sub(r":\d+", "", cleaned)
-    # Normalize separators and ranges (e.g., "10 to 12", "10 - 12")
-    cleaned = cleaned.replace("،", ",").replace("to", "-")
-    cleaned = re.sub(r"\s*-\s*", "-", cleaned)
 
-    excluded = set()
-    for token in re.split(r"[,;\s]+", cleaned):
-        token = token.strip()
-        if not token:
-            continue
-        if "-" in token:
-            parts = token.split("-", 1)
-            if parts[0].isdigit() and parts[1].isdigit():
-                start_h, end_h = int(parts[0]), int(parts[1])
-                excluded.update(range(min(start_h, end_h), max(start_h, end_h) + 1))
-        elif token.isdigit():
-            excluded.add(int(token))
+    hours = set()
 
-    return excluded
+    def _expand_range(match):
+        start_h, end_h = int(match.group(1)), int(match.group(2))
+        lo, hi = min(start_h, end_h), max(start_h, end_h)
+        hours.update(range(lo, hi + 1))
+        return " "
+
+    cleaned = re.sub(
+        r"(\d+)\s*(?:[-–]|\bto\b)\s*(\d+)", _expand_range, cleaned, flags=re.IGNORECASE
+    )
+    for num in re.findall(r"\d+", cleaned):
+        hours.add(int(num))
+    return hours
 
 
-def _extract_start_hour(val) -> int | None:
-    if val is None or (isinstance(val, float) and val != val):
-        return None
-    if isinstance(val, (int, float)):
-        return int(val)
-    match = re.match(r"^\s*(\d+)", str(val))
-    return int(match.group(1)) if match else None
+def _format_hours(hours_set):
+    return ", ".join(str(h) for h in sorted(hours_set))
 
 
-# --- Callbacks ---
-def on_range_preset_change(selected_key: str) -> None:
-    if st.session_state[selected_key]:
-        for key in RANGE_PRESETS:
-            if key != selected_key:
-                st.session_state[key] = False
+def _active_base_range():
+    if st.session_state.get("preset_all"):
+        return (8, 17)
+    if st.session_state.get("preset_morning"):
+        return (8, 13)
+    if st.session_state.get("preset_evening"):
+        return (13, 17)
+    prev = st.session_state.get("prev_slide_2", (8, 12))
+    return prev if prev != (8, 9) else (8, 12)
+
+
+def on_range_preset_change(selected_key):
+    range_map = {
+        "preset_all": (8, 17),
+        "preset_morning": (8, 13),
+        "preset_evening": (13, 17),
+    }
+    if not st.session_state[selected_key]:
+        return
+
+    for k in range_map:
+        if k != selected_key:
+            st.session_state[k] = False
+
+    target_range = range_map[selected_key]
+    st.session_state["prev_slide_2"] = target_range
+
+    for d in range(1, 6):
+        st.session_state[f"chk_{d}"] = True
+        if d == 2 and st.session_state.get("preset_only_mon"):
+            st.session_state["slide_2"] = (8, 9)
+        elif d == 2 and st.session_state.get("preset_except_mon"):
+            st.session_state["slide_2"] = (
+                max(11, target_range[0]),
+                max(11, target_range[1]),
+            )
+        else:
+            st.session_state[f"slide_{d}"] = target_range
+        if d != 2:
+            st.session_state[f"txt_{d}"] = ""
+
+
+def on_except_mon_change():
+    if st.session_state["preset_except_mon"]:
+        was_only_mon = st.session_state.get("preset_only_mon", False)
+        st.session_state["preset_only_mon"] = False
+        st.session_state["chk_2"] = True
+
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_only_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
+
+        base_start, base_end = _active_base_range()
+        st.session_state["slide_2"] = (max(11, base_start), max(11, base_end))
+
+        current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
+        current_ex.difference_update({8, 9})
+        st.session_state["txt_2"] = _format_hours(current_ex)
     else:
-        if not any(st.session_state[key] for key in RANGE_PRESETS):
-            st.session_state.preset_all = True
-
-    base_start, base_end = _get_base_range()
-    for d in DAYS_MAP:
-        st.session_state[f"slide_{d}"] = (base_start, base_end)
-
-    # Keep Sunday & Monday enabled, and sync Tue/Wed/Thu with day-off checkboxes
-    st.session_state.chk_1 = True
-    st.session_state.chk_2 = True
-    for preset_key, day_num in DAY_OFF_PRESETS.items():
-        st.session_state[f"chk_{day_num}"] = not st.session_state[preset_key]
-
-    _sync_monday_slider()
+        st.session_state["slide_2"] = _active_base_range()
 
 
-def on_day_off_change(preset_key: str, day_num: int) -> None:
-    st.session_state[f"chk_{day_num}"] = not st.session_state[preset_key]
+def on_only_mon_change():
+    current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
+    if st.session_state["preset_only_mon"]:
+        was_except_mon = st.session_state.get("preset_except_mon", False)
+        st.session_state["preset_except_mon"] = False
+        st.session_state["chk_2"] = True
 
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_except_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
 
-def on_only_mon_change() -> None:
-    if st.session_state.preset_only_mon:
-        st.session_state.preset_except_mon = False
-    _sync_monday_slider()
-
-
-def on_except_mon_change() -> None:
-    if st.session_state.preset_except_mon:
-        st.session_state.preset_only_mon = False
-    _sync_monday_slider()
-
-
-def on_manual_day_change() -> None:
-    # Sync No Tuesday / No Wednesday / No Thursday checkboxes
-    for preset_key, day_num in DAY_OFF_PRESETS.items():
-        st.session_state[preset_key] = not st.session_state[f"chk_{day_num}"]
-
-    # Sync Monday modifier presets
-    if not st.session_state.chk_2:
-        st.session_state.preset_only_mon = False
-        st.session_state.preset_except_mon = False
+        st.session_state["slide_2"] = (8, 9)
+        current_ex.difference_update({8, 9})
+        st.session_state["txt_2"] = _format_hours(current_ex)
     else:
-        if st.session_state.preset_only_mon and st.session_state.slide_2 != (8, 9):
-            st.session_state.preset_only_mon = False
-        if st.session_state.preset_except_mon and st.session_state.slide_2[0] < 11:
-            st.session_state.preset_except_mon = False
+        st.session_state["slide_2"] = _active_base_range()
 
-    # Uncheck any range preset that no longer matches active day sliders
-    for preset_key, expected_range in RANGE_PRESETS.items():
-        if st.session_state[preset_key]:
-            for d in DAYS_MAP:
+
+def on_manual_day_change(day_num):
+    if not st.session_state[f"chk_{day_num}"]:
+        st.session_state["preset_all"] = False
+        st.session_state["preset_morning"] = False
+        st.session_state["preset_evening"] = False
+        if day_num == 2:
+            st.session_state["preset_except_mon"] = False
+            st.session_state["preset_only_mon"] = False
+        return
+
+    if day_num == 2:
+        cur_2 = st.session_state["slide_2"]
+        if cur_2 != (8, 9):
+            st.session_state["preset_only_mon"] = False
+        if cur_2[0] < 11:
+            st.session_state["preset_except_mon"] = False
+
+        if not st.session_state["preset_only_mon"] and not st.session_state["preset_except_mon"]:
+            st.session_state["prev_slide_2"] = cur_2
+        elif st.session_state["preset_except_mon"]:
+            prev_start = st.session_state.get("prev_slide_2", (8, 12))[0]
+            st.session_state["prev_slide_2"] = (prev_start, cur_2[1])
+
+    for k, expected in [
+        ("preset_all", (8, 17)),
+        ("preset_morning", (8, 13)),
+        ("preset_evening", (13, 17)),
+    ]:
+        if st.session_state[k]:
+            matches_all = True
+            for d in range(1, 6):
                 if not st.session_state[f"chk_{d}"]:
-                    continue
-                if d == 2 and (
-                    st.session_state.preset_only_mon
-                    or st.session_state.preset_except_mon
-                ):
-                    continue
-                if st.session_state[f"slide_{d}"] != expected_range:
-                    st.session_state[preset_key] = False
+                    matches_all = False
                     break
+                if d == 2 and st.session_state["preset_only_mon"]:
+                    expected_d = (8, 9)
+                elif d == 2 and st.session_state["preset_except_mon"]:
+                    expected_d = (max(11, expected[0]), max(11, expected[1]))
+                else:
+                    expected_d = expected
+                if st.session_state[f"slide_{d}"] != expected_d:
+                    matches_all = False
+                    break
+            if not matches_all:
+                st.session_state[k] = False
 
 
-# --- UI: Quick Presets ---
-st.markdown("**Quick Presets**")
-
-st.checkbox(
-    "All Schedule",
-    key="preset_all",
-    on_change=on_range_preset_change,
-    args=("preset_all",),
-)
-st.checkbox(
-    "Morning Schedule",
-    key="preset_morning",
-    on_change=on_range_preset_change,
-    args=("preset_morning",),
-)
-st.checkbox(
-    "Evening Schedule",
-    key="preset_evening",
-    on_change=on_range_preset_change,
-    args=("preset_evening",),
-)
-st.checkbox(
-    "No Tuesday",
-    key="preset_no_tue",
-    on_change=on_day_off_change,
-    args=("preset_no_tue", 3),
-)
-st.checkbox(
-    "No Wednesday",
-    key="preset_no_wed",
-    on_change=on_day_off_change,
-    args=("preset_no_wed", 4),
-)
-st.checkbox(
-    "No Thursday",
-    key="preset_no_thu",
-    on_change=on_day_off_change,
-    args=("preset_no_thu", 5),
-)
-st.checkbox(
-    "Monday Until 9:50 AM",
-    key="preset_only_mon",
-    on_change=on_only_mon_change,
-)
-st.checkbox(
-    "Monday From 11:00 AM",
-    key="preset_except_mon",
-    on_change=on_except_mon_change,
-)
-
-st.divider()
-
-# --- UI: Per-Day Controls ---
-day_configs = {}
-for d, day_name in DAYS_MAP.items():
-    col_chk, col_slide, col_exc = st.columns([1.2, 2.5, 1.8])
-    with col_chk:
-        enabled = st.checkbox(
-            day_name,
-            key=f"chk_{d}",
-            on_change=on_manual_day_change,
+with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_state["exp_day"]):
+    # --- Instant Preset Checkboxes ---
+    with st.container(border=True):
+        st.checkbox(
+            "All Schedule",
+            key="preset_all",
+            on_change=on_range_preset_change,
+            args=("preset_all",),
         )
-    with col_slide:
-        start_h, end_h = st.slider(
-            f"{day_name} Hours",
-            min_value=8,
-            max_value=17,
-            key=f"slide_{d}",
-            disabled=not enabled,
-            label_visibility="collapsed",
-            on_change=on_manual_day_change,
+        st.checkbox(
+            "Morning Schedule",
+            key="preset_morning",
+            on_change=on_range_preset_change,
+            args=("preset_morning",),
         )
-    with col_exc:
-        exc_text = st.text_input(
-            f"{day_name} Exceptions",
-            key=f"txt_{d}",
-            placeholder="e.g. 10, 12-13",
-            disabled=not enabled,
-            label_visibility="collapsed",
+        st.checkbox(
+            "Evening Schedule",
+            key="preset_evening",
+            on_change=on_range_preset_change,
+            args=("preset_evening",),
+        )
+        st.checkbox(
+            "Monday Until 9:50 AM",
+            key="preset_except_mon",
+            on_change=on_except_mon_change,
+        )
+        st.checkbox(
+            "Monday from 11AM",
+            key="preset_only_mon",
+            on_change=on_only_mon_change,
         )
 
-    day_configs[d] = {
-        "enabled": enabled,
-        "start": start_h,
-        "end": end_h,
-        "exceptions": parse_exception_hours(exc_text),
+
+    days_config = {
+        1: "1 Sunday",
+        2: "2 Monday",
+        3: "3 Tuesday",
+        4: "4 Wednesday",
+        5: "5 Thursday",
     }
 
+    day_filters = {}
+    day_exceptions = {}
 
-# --- Filtering parsed_df ---
-def is_valid_time(row) -> bool:
-    day_val = row["day"]
-    if day_val not in day_configs:
+    for day_num, label in days_config.items():
+        with st.container(border=True):
+            is_on = st.checkbox(
+                label,
+                key=f"chk_{day_num}",
+                on_change=on_manual_day_change,
+                args=(day_num,),
+            )
+
+            time_range = st.slider(
+                "Hours",
+                8,
+                17,
+                format="%02d",
+                key=f"slide_{day_num}",
+                label_visibility="collapsed",
+                disabled=not is_on,
+                on_change=on_manual_day_change,
+                args=(day_num,),
+            )
+
+            exception_str = st.text_input(
+                "Exceptions",
+                placeholder="Enter Excepted Hours (e.g. 8, 9 or 8&9)",
+                key=f"txt_{day_num}",
+                label_visibility="collapsed",
+                disabled=not is_on,
+                on_change=on_manual_day_change,
+                args=(day_num,),
+            )
+
+            if is_on:
+                day_filters[day_num] = {"range": time_range}
+                day_exceptions[day_num] = parse_exception_hours(exception_str)
+            else:
+                day_filters[day_num] = None
+                day_exceptions[day_num] = set()
+
+
+def is_valid_time(row):
+    day = int(row["day"])
+    start = int(row["start_time"])
+    config = day_filters.get(day)
+    if config is None:
         return False
-
-    cfg = day_configs[day_val]
-    if not cfg["enabled"]:
+    r_start, r_end = config["range"]
+    if not (r_start <= start <= r_end):
         return False
-
-    start_hour = _extract_start_hour(row["start_time"])
-    if start_hour is None:
+    if start in day_exceptions.get(day, set()):
         return False
-
-    if not (cfg["start"] <= start_hour <= cfg["end"]):
-        return False
-
-    if start_hour in cfg["exceptions"]:
-        return False
-
     return True
 
 
 is_valid_mask = parsed_df.apply(is_valid_time, axis=1)
-invalid_ids = set(parsed_df.loc[~is_valid_mask, "ID"].unique())
+invalid_ids = parsed_df.loc[~is_valid_mask, "ID"].unique()
 valid_blocks_df = parsed_df[~parsed_df["ID"].isin(invalid_ids)].copy()
+
 
 # ==========================================
 # 9B. ENROLLMENT & AVAILABILITY OVERRIDES
