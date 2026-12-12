@@ -1106,8 +1106,6 @@ def on_manual_day_change(day_num):
                 st.session_state[k] = False
 
 
-with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_state["exp_day"]):
-    # --- Instant Preset Checkboxes ---
     with st.container(border=True):
         st.checkbox(
             "All Schedule",
@@ -1133,10 +1131,14 @@ with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_stat
             on_change=on_except_mon_change,
         )
         st.checkbox(
-            "Monday Only from 11AM",
+            "Monday from 11AM",
             key="preset_only_mon",
             on_change=on_only_mon_change,
         )
+
+
+with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_state["exp_day"]):
+    # --- Instant Preset Checkboxes ---
 
     days_config = {
         1: "1 Sunday",
