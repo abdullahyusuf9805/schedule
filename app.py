@@ -922,13 +922,13 @@ if parsed_df.empty:
 # =========================================================================================================================
 # =========================================================================================================================
 # ==========================================
-# 9. PURE NATIVE STREAMLIT FILTERS (Checkboxes + Fixed Exceptions)
+# 9. PURE NATIVE STREAMLIT FILTERS (Checkboxes + Global Day-Hour Exceptions)
 # ==========================================
 for exp_key in ["exp_day", "exp_avail", "exp_halls", "exp_teachers"]:
     if exp_key not in st.session_state:
         st.session_state[exp_key] = False
 
-# Initialize preset checkboxes and per-day filter states once
+# Initialize preset checkboxes, global exceptions, and per-day filter states once
 for preset_key in [
     "preset_all",
     "preset_morning",
@@ -939,44 +939,41 @@ for preset_key in [
     if preset_key not in st.session_state:
         st.session_state[preset_key] = False
 
+if "global_exceptions" not in st.session_state:
+    st.session_state["global_exceptions"] = ""
+
 for d_init in range(1, 6):
     if f"chk_{d_init}" not in st.session_state:
         st.session_state[f"chk_{d_init}"] = True
     if f"slide_{d_init}" not in st.session_state:
         st.session_state[f"slide_{d_init}"] = (8, 12)
-    if f"txt_{d_init}" not in st.session_state:
-        st.session_state[f"txt_{d_init}"] = ""
 
 if "prev_slide_2" not in st.session_state:
     st.session_state["prev_slide_2"] = (8, 12)
 
 
-def parse_exception_hours(exception_str):
-    """Parses excepted hours from formats like '8, 9', '8&9', '8 9', '8-10', '8:00', or Arabic numerals."""
+def parse_excepted_slots(exception_str):
+    """
+    Parses global Day-Hour exceptions into a set of (day, hour) tuples.
+    Supports formats like: '2-10', '2-10, 1-11', '2- 08', '2-8&9', '2-10 & 3-11', '2-10:00', and Arabic numerals.
+    """
     if not exception_str or not str(exception_str).strip():
         return set()
+
     arabic_to_western = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
     cleaned = str(exception_str).translate(arabic_to_western)
+    cleaned = cleaned.replace("–", "-").replace("—", "-")
+    # Strip minute parts (e.g., 2-10:00 -> 2-10)
     cleaned = re.sub(r":\d+", "", cleaned)
 
-    hours = set()
-
-    def _expand_range(match):
-        start_h, end_h = int(match.group(1)), int(match.group(2))
-        lo, hi = min(start_h, end_h), max(start_h, end_h)
-        hours.update(range(lo, hi + 1))
-        return " "
-
-    cleaned = re.sub(
-        r"(\d+)\s*(?:[-–]|\bto\b)\s*(\d+)", _expand_range, cleaned, flags=re.IGNORECASE
-    )
-    for num in re.findall(r"\d+", cleaned):
-        hours.add(int(num))
-    return hours
-
-
-def _format_hours(hours_set):
-    return ", ".join(str(h) for h in sorted(hours_set))
+    slots = set()
+    # Matches Day-Hour (and optional chained &Hours on the same day without grabbing the next Day-Hour pair)
+    pattern = r"(\d+)\s*-\s*(\d+(?:\s*&\s*\d+(?!\s*-))*)"
+    for day_str, hours_group in re.findall(pattern, cleaned):
+        day_num = int(day_str)
+        for hour_str in re.findall(r"\d+", hours_group):
+            slots.add((day_num, int(hour_str)))
+    return slots
 
 
 def _active_base_range():
@@ -1017,8 +1014,6 @@ def on_range_preset_change(selected_key):
             )
         else:
             st.session_state[f"slide_{d}"] = target_range
-        if d != 2:
-            st.session_state[f"txt_{d}"] = ""
 
 
 def on_except_mon_change():
@@ -1033,16 +1028,11 @@ def on_except_mon_change():
 
         base_start, base_end = _active_base_range()
         st.session_state["slide_2"] = (max(11, base_start), max(11, base_end))
-
-        current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
-        current_ex.difference_update({8, 9})
-        st.session_state["txt_2"] = _format_hours(current_ex)
     else:
         st.session_state["slide_2"] = _active_base_range()
 
 
 def on_only_mon_change():
-    current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
     if st.session_state["preset_only_mon"]:
         was_except_mon = st.session_state.get("preset_except_mon", False)
         st.session_state["preset_except_mon"] = False
@@ -1053,8 +1043,6 @@ def on_only_mon_change():
             st.session_state["prev_slide_2"] = cur_2
 
         st.session_state["slide_2"] = (8, 9)
-        current_ex.difference_update({8, 9})
-        st.session_state["txt_2"] = _format_hours(current_ex)
     else:
         st.session_state["slide_2"] = _active_base_range()
 
@@ -1129,15 +1117,27 @@ with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_stat
         )
         st.checkbox(
             "Monday Until 9:50 AM",
-            key="preset_except_mon",
-            on_change=on_except_mon_change,
-        )
-        st.checkbox(
-            "Monday from 11AM",
             key="preset_only_mon",
             on_change=on_only_mon_change,
         )
+        st.checkbox(
+            "Monday from 11AM",
+            key="preset_except_mon",
+            on_change=on_except_mon_change,
+        )
 
+    # --- Single Global Excepted Hours Input ---
+    with st.container(border=True):
+        st.markdown(
+            "<div style='font-size: 13px; color: #cccccc; padding-bottom: 12px;'>Excepted Hours</div>",
+            unsafe_allow_html=True,
+        )
+        global_exception_str = st.text_input(
+            "Global Exceptions",
+            placeholder="e.g. 2-10, 1-11",
+            key="global_exceptions",
+            label_visibility="collapsed",
+        )
 
     days_config = {
         1: "1 Sunday",
@@ -1148,7 +1148,6 @@ with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_stat
     }
 
     day_filters = {}
-    day_exceptions = {}
 
     for day_num, label in days_config.items():
         with st.container(border=True):
@@ -1171,22 +1170,9 @@ with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_stat
                 args=(day_num,),
             )
 
-            exception_str = st.text_input(
-                "Exceptions",
-                placeholder="Enter Excepted Hours (e.g. 8, 9 or 8&9)",
-                key=f"txt_{day_num}",
-                label_visibility="collapsed",
-                disabled=not is_on,
-                on_change=on_manual_day_change,
-                args=(day_num,),
-            )
+            day_filters[day_num] = {"range": time_range} if is_on else None
 
-            if is_on:
-                day_filters[day_num] = {"range": time_range}
-                day_exceptions[day_num] = parse_exception_hours(exception_str)
-            else:
-                day_filters[day_num] = None
-                day_exceptions[day_num] = set()
+excepted_slots = parse_excepted_slots(global_exception_str)
 
 
 def is_valid_time(row):
@@ -1198,7 +1184,7 @@ def is_valid_time(row):
     r_start, r_end = config["range"]
     if not (r_start <= start <= r_end):
         return False
-    if start in day_exceptions.get(day, set()):
+    if (day, start) in excepted_slots:
         return False
     return True
 
