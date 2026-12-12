@@ -921,7 +921,6 @@ if parsed_df.empty:
 # ===============================================Filters===================================================================
 # =========================================================================================================================
 # =========================================================================================================================
-
 # ==========================================
 # 9. PURE NATIVE STREAMLIT FILTERS (Checkboxes + Fixed Exceptions)
 # ==========================================
@@ -1011,6 +1010,11 @@ def on_range_preset_change(selected_key):
         st.session_state[f"chk_{d}"] = True
         if d == 2 and st.session_state.get("preset_only_mon"):
             st.session_state["slide_2"] = (8, 9)
+        elif d == 2 and st.session_state.get("preset_except_mon"):
+            st.session_state["slide_2"] = (
+                max(11, target_range[0]),
+                max(11, target_range[1]),
+            )
         else:
             st.session_state[f"slide_{d}"] = target_range
         if d != 2:
@@ -1018,26 +1022,36 @@ def on_range_preset_change(selected_key):
 
 
 def on_except_mon_change():
-    current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
     if st.session_state["preset_except_mon"]:
+        was_only_mon = st.session_state.get("preset_only_mon", False)
         st.session_state["preset_only_mon"] = False
         st.session_state["chk_2"] = True
-        if st.session_state.get("slide_2") == (8, 9):
-            st.session_state["slide_2"] = _active_base_range()
-        current_ex.update({8, 9})
-        st.session_state["txt_2"] = _format_hours(current_ex)
-    else:
+
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_only_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
+
+        base_start, base_end = _active_base_range()
+        st.session_state["slide_2"] = (max(11, base_start), max(11, base_end))
+
+        current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
         current_ex.difference_update({8, 9})
         st.session_state["txt_2"] = _format_hours(current_ex)
+    else:
+        st.session_state["slide_2"] = _active_base_range()
 
 
 def on_only_mon_change():
     current_ex = parse_exception_hours(st.session_state.get("txt_2", ""))
     if st.session_state["preset_only_mon"]:
+        was_except_mon = st.session_state.get("preset_except_mon", False)
         st.session_state["preset_except_mon"] = False
         st.session_state["chk_2"] = True
-        if st.session_state.get("slide_2") != (8, 9):
-            st.session_state["prev_slide_2"] = st.session_state["slide_2"]
+
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_except_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
+
         st.session_state["slide_2"] = (8, 9)
         current_ex.difference_update({8, 9})
         st.session_state["txt_2"] = _format_hours(current_ex)
@@ -1056,11 +1070,17 @@ def on_manual_day_change(day_num):
         return
 
     if day_num == 2:
-        if st.session_state["slide_2"] != (8, 9):
+        cur_2 = st.session_state["slide_2"]
+        if cur_2 != (8, 9):
             st.session_state["preset_only_mon"] = False
-            st.session_state["prev_slide_2"] = st.session_state["slide_2"]
-        ex_2 = parse_exception_hours(st.session_state.get("txt_2", ""))
-        st.session_state["preset_except_mon"] = 8 in ex_2 and 9 in ex_2
+        if cur_2[0] < 11:
+            st.session_state["preset_except_mon"] = False
+
+        if not st.session_state["preset_only_mon"] and not st.session_state["preset_except_mon"]:
+            st.session_state["prev_slide_2"] = cur_2
+        elif st.session_state["preset_except_mon"]:
+            prev_start = st.session_state.get("prev_slide_2", (8, 12))[0]
+            st.session_state["prev_slide_2"] = (prev_start, cur_2[1])
 
     for k, expected in [
         ("preset_all", (8, 17)),
@@ -1068,14 +1088,20 @@ def on_manual_day_change(day_num):
         ("preset_evening", (13, 17)),
     ]:
         if st.session_state[k]:
-            matches_all = all(
-                st.session_state[f"chk_{d}"]
-                and (
-                    (d == 2 and st.session_state["preset_only_mon"])
-                    or st.session_state[f"slide_{d}"] == expected
-                )
-                for d in range(1, 6)
-            )
+            matches_all = True
+            for d in range(1, 6):
+                if not st.session_state[f"chk_{d}"]:
+                    matches_all = False
+                    break
+                if d == 2 and st.session_state["preset_only_mon"]:
+                    expected_d = (8, 9)
+                elif d == 2 and st.session_state["preset_except_mon"]:
+                    expected_d = (max(11, expected[0]), max(11, expected[1]))
+                else:
+                    expected_d = expected
+                if st.session_state[f"slide_{d}"] != expected_d:
+                    matches_all = False
+                    break
             if not matches_all:
                 st.session_state[k] = False
 
@@ -1179,6 +1205,7 @@ def is_valid_time(row):
 is_valid_mask = parsed_df.apply(is_valid_time, axis=1)
 invalid_ids = parsed_df.loc[~is_valid_mask, "ID"].unique()
 valid_blocks_df = parsed_df[~parsed_df["ID"].isin(invalid_ids)].copy()
+
 
 # ==========================================
 # 9B. ENROLLMENT & AVAILABILITY OVERRIDES
