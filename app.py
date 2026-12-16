@@ -1003,7 +1003,7 @@ with st.sidebar.container(border=True):
 # ==========================================
 # 6. READ SCRAPED DATA (CRITICAL)
 # ==========================================
-raw_df = pd.DataFrame() 
+raw_df = pd.DataFrame()
 if st.session_state.live_html_data:
     raw_df = parse_html_to_dataframe(st.session_state.live_html_data)
 elif os.path.exists("data.html"):
@@ -1021,6 +1021,29 @@ if raw_df is None or raw_df.empty:
         if os.path.exists("error_screenshot.png"):
             st.image("error_screenshot.png", caption="Bot's view during the last failed attempt:")
     st.stop()
+
+# Override STATUS to "مسجلة" for enrolled sections (applies to Excel export + B. Excel View)
+enrolled_ids_str = st.session_state.get("auto_enrolled", "")
+enrolled_ids = [
+    str(int(s.strip())) if s.strip().isdigit() else s.strip()
+    for s in enrolled_ids_str.split(",")
+    if s.strip()
+]
+
+if not enrolled_ids and os.path.exists("enrolled.html"):
+    with open("enrolled.html", "r", encoding="utf-8") as f:
+        soup_enc = BeautifulSoup(f.read(), "html.parser")
+        for tr in soup_enc.find_all("tr", class_=lambda c: c in ["ROW1", "ROW2"]):
+            cols = tr.find_all("td", recursive=False)
+            if len(cols) >= 4:
+                sh = cols[3].text.strip()
+                if sh.isdigit():
+                    enrolled_ids.append(str(int(sh)))
+
+if "STATUS" in raw_df.columns and enrolled_ids:
+    raw_df.loc[
+        raw_df["ID"].astype(str).str.strip().isin(enrolled_ids), "STATUS"
+    ] = "مسجلة"
 
 
 # ==========================================
