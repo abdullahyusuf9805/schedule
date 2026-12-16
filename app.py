@@ -2340,3 +2340,334 @@ else:
 # =============================================================================================================================
 # =============================================================================================================================    
 # =============================================================================================================================    
+# ==========================================
+# 13. IMAGE GENERATOR & UI RENDERING
+# ==========================================
+
+def fix_arabic(text):
+    if not text.strip():
+        return ""
+    return get_display(arabic_reshaper.reshape(str(text)))
+
+def draw_schedule_image(schedule):
+    import matplotlib.font_manager as fm
+    
+    # Setup figure with dark background
+    fig, ax = plt.subplots(figsize=(12, 7), facecolor='#000000')
+    ax.set_facecolor('#000000')
+    ax.axis("tight")
+    ax.axis("off")
+
+    # Correct right-to-left column headers matching visual view
+    cols = ["الوقت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس"]
+    cols_reshaped = [fix_arabic(c) for c in cols]
+
+    # Dynamically find active hours just like the visual view
+    active_hours = set()
+    for section in schedule:
+        for b in section["blocks"]:
+            active_hours.add(b["start_time"])
+    sorted_hours = sorted(list(active_hours))
+
+    if not sorted_hours:
+        sorted_hours = list(range(8, 13))
+
+    num_rows = len(sorted_hours)
+    cell_text = [["" for _ in range(6)] for _ in range(num_rows)]
+    cell_details = [["" for _ in range(6)] for _ in range(num_rows)]
+    
+    # Map day numbers to column index (Sunday=1 -> col 1, Monday=2 -> col 2, etc.)
+    col_map = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+
+    for row_idx, hour in enumerate(sorted_hours):
+        cell_text[row_idx][0] = f"{hour}:00"
+
+    for section in schedule:
+        code_val = section['code']
+        sec_id = section['id']
+        raw_hall = str(section.get('hall', '')).replace("ش", "").replace("SHR", "").strip()
+        hall_str = f" - قــ {raw_hall}" if raw_hall else ""
+        
+        main_label = fix_arabic(code_val)
+        sub_label = fix_arabic(f"(شـ {sec_id}{hall_str})")
+
+        for b in section["blocks"]:
+            if b["start_time"] in sorted_hours:
+                row_idx = sorted_hours.index(b["start_time"])
+                col_idx = col_map.get(b["day"])
+                if col_idx is not None:
+                    cell_text[row_idx][col_idx] = main_label
+                    cell_details[row_idx][col_idx] = sub_label
+
+    # Build Matplotlib table
+    table = ax.table(
+        cellText=[["" for _ in range(6)] for _ in range(num_rows)],
+        colLabels=cols_reshaped,
+        loc="center",
+        cellLoc="center",
+    )
+    table.scale(1, 2.5)
+
+    # Check available system font safely
+    available_fonts = fm.get_font_names()
+    chosen_font = "Tajawal" if "Tajawal" in available_fonts else "Segoe UI"
+
+    # Style cells to match the dark theme, borders, and colors precisely
+    for (row, col), cell in table.get_celld().items():
+        cell.set_edgecolor("#333333")
+        cell.set_linewidth(1.0)
+        
+        if row == 0:
+            # Header Row (Dark Gray)
+            cell.set_facecolor("#212121")
+            text_obj = cell.get_text()
+            text_obj.set_text(cols_reshaped[col])
+            text_obj.set_fontname(chosen_font)
+            text_obj.set_fontsize(13)
+            text_obj.set_color("white")
+            text_obj.set_weight("bold")
+        else:
+            r_idx = row - 1
+            hour_val = sorted_hours[r_idx]
+            
+            if col == 0:
+                # Time Column (Dark Gray)
+                cell.set_facecolor("#212121")
+                text_obj = cell.get_text()
+                text_obj.set_text(cell_text[r_idx][0])
+                text_obj.set_fontname(chosen_font)
+                text_obj.set_fontsize(12)
+                text_obj.set_color("white")
+                text_obj.set_weight("bold")
+            else:
+                day_num = 6 - col  # Maps back columns to days (Sunday=1 to Thursday=5)
+                has_content = cell_text[r_idx][col] != ""
+                
+                if has_content:
+                    # Active Class Cell (Solid Black)
+                    cell.set_facecolor("#000000")
+                    main_str = cell_text[r_idx][col]
+                    sub_str = cell_details[r_idx][col]
+                    text_obj = cell.get_text()
+                    text_obj.set_text(f"{main_str}\n{sub_str}")
+                    text_obj.set_fontname(chosen_font)
+                    text_obj.set_fontsize(11)
+                    text_obj.set_color("white")
+                elif day_num == 2 and hour_val == 10:
+                    # Special red slot for Monday 10:00 AM (#220306)
+                    cell.set_facecolor("#220306")
+                    cell.get_text().set_text("")
+                else:
+                    # Empty cell (Solid Black)
+                    cell.set_facecolor("#000000")
+                    cell.get_text().set_text("")
+
+    buf = io.BytesIO()
+    plt.savefig(buf, format="jpg", dpi=300, bbox_inches="tight", facecolor='#000000')
+    buf.seek(0)
+    plt.close(fig)
+    return buf.getvalue()
+
+if not schedules:
+    st.warning("No Valid Schedule Found.")
+else:
+    if "sched_idx" not in st.session_state:
+        st.session_state.sched_idx = 0
+
+    if st.session_state.sched_idx >= len(schedules):
+        st.session_state.sched_idx = 0
+
+    st.markdown("""
+        <style>
+            .stSelectbox > div > div {
+                min-height: 48px !important;
+                max-height: 48px !important;
+                height: 48px !important;
+                display: flex !important;
+                align-items: center !important;
+                box-sizing: border-box !important;
+                margin-bottom: 12px !important;
+            }
+
+            .stSelectbox div[data-baseweb="select"] > div {
+                min-height: 48px !important;
+                height: 48px !important;
+                display: flex !important;
+                align-items: center !important;
+            }
+        </style>
+    """, unsafe_allow_html=True)
+
+    total_count = len(schedules)
+    options_list = [f"Schedule {i+1:03d} of {total_count}" for i in range(total_count)]
+    
+    selected_option = st.selectbox(
+        "Select Schedule",
+        options=options_list,
+        index=st.session_state.sched_idx,
+        label_visibility="collapsed",
+        key="sched_selectbox"
+    )
+    
+    new_idx = options_list.index(selected_option)
+    if new_idx != st.session_state.sched_idx:
+        st.session_state.sched_idx = new_idx
+        st.rerun()
+
+    active_sched = schedules[st.session_state.sched_idx]
+# =============================================================================================================================
+# =============================================================================================================================
+# =============================================================================================================================
+
+    # --- 1. VISUAL VIEW SUBHEADING & TABLE ---
+    st.subheader("A. Visual View")
+    
+    active_hours = set()
+    for section in active_sched:
+        for b in section["blocks"]:
+            active_hours.add(b["start_time"])
+
+    # Table background set to black, grid lines set to subtle dark gray (#333333)
+    html_grid = "<table dir='rtl' style='width:100%; text-align:center; border-collapse: collapse; font-family: \"Tajawal\", sans-serif; background-color: #000000; color: #ffffff; border: 1px solid #333333;'>"
+    
+    # First row (Header) is dark gray (#212121) with white text and dark gray borders
+    html_grid += "<tr style='background-color: #212121; color: #ffffff;'>"
+    html_grid += "<th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الوقت</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الأحد</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الاثنين</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الثلاثاء</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الأربعاء</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الخميس</th></tr>"
+
+    col_map_html = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+
+    sorted_active_hours = sorted(list(active_hours))
+
+    for hour in sorted_active_hours:
+        html_grid += "<tr style='background-color: #000000; border: 1px solid #333333;'>"
+        
+        # First column (Time column) is dark gray (#212121) with white text
+        html_grid += f"<td style='background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 8px;'><b>{hour}:00</b></td>"
+
+        row_cells = [""] * 5
+        row_cell_meta = [{} for _ in range(5)]
+
+        for section in active_sched:
+            for b in section["blocks"]:
+                if b["start_time"] == hour:
+                    c_idx = col_map_html.get(b["day"])
+                    if c_idx:
+                        code_val = section.get('code', '')
+                        sec_id = section.get('id', '')
+                        raw_hall = str(section.get('hall', '')).replace("ش", "").replace("SHR", "").strip()
+                        
+                        details_display = f"<br><small style='color: #ffffff;'>(شـ {sec_id} - قــ {raw_hall})</small>" if raw_hall else f"<br><small style='color: #ffffff;'>(شـ {sec_id})</small>"
+                        row_cells[c_idx - 1] = f"<b style='color: #ffffff;'>{code_val}</b>{details_display}"
+                        row_cell_meta[c_idx - 1] = {"day": b["day"], "hour": hour}
+
+        for idx, c in enumerate(row_cells):
+            day_num = idx + 1  # 1: Sunday, 2: Monday, etc.
+            
+            # Special slot for Monday (2) at 10 AM (10) set to exact hex #220306
+            if not c and day_num == 2 and hour == 10:
+                cell_bg = "#220306"
+                cell_style = f"border: 1px solid #333333; padding: 10px; background-color: {cell_bg}; color: #ffffff;"
+                html_grid += f"<td style='{cell_style}'></td>"
+            elif c:
+                cell_bg = "#000000"
+                html_grid += f"<td style='border: 1px solid #333333; padding: 10px; background-color: {cell_bg}; color: #ffffff;'>{c}</td>"
+            else:
+                # Empty cell with crossed lines pattern matching your dark color palette
+                crossed_lines_bg = (
+                    "background-color: #000000; "
+                    "background-image: linear-gradient(45deg, #16261a 25%, transparent 25%), "
+                    "linear-gradient(-45deg, #16261a 25%, transparent 25%), "
+                    "linear-gradient(45deg, transparent 75%, #16261a 75%), "
+                    "linear-gradient(-45deg, transparent 75%, #16261a 75%); "
+                    "background-size: 16px 16px; "
+                    "background-position: 0 0, 0 8px, 8px -8px, -8px 0px;"
+                )
+                html_grid += f"<td style='border: 1px solid #333333; padding: 10px; {crossed_lines_bg} color: #888888;'></td>"
+
+        html_grid += "</tr>"
+
+    html_grid += "</table>"
+    st.markdown(html_grid, unsafe_allow_html=True)
+    
+    # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
+    st.subheader("B. Excel View")
+
+    excel_rows_html = ""
+    for s in active_sched:
+        status_val = str(s.get('status', 'مفتوحة')).strip()
+        teacher_val = s.get('teacher', '')
+        venue_val = s.get('venue', '')
+        hall_val = str(s.get('hall', '')).replace('ش', '').replace('SHR', '').strip()
+        id_val = s.get('id', '')
+        name_val = s.get('name', '')
+        code_val = s.get('code', '')
+
+        is_enrolled_status = (status_val == "مسجلة")
+        status_color = "#75d466" if is_enrolled_status else "#ffffff"
+        status_weight = "bold" if is_enrolled_status else "normal"
+
+        excel_rows_html += "<tr>"
+        # Status cell highlights "مسجلة" in bold green
+        excel_rows_html += (
+            f'<td style="background-color: #000000; color: {status_color} !important; '
+            f'font-weight: {status_weight} !important; border: 1px solid #333333;">{status_val}</td>'
+        )
+        # Standard black background for columns 2 to 5
+        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{teacher_val}</td>'
+        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{venue_val}</td>'
+        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{hall_val}</td>'
+        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{id_val}</td>'
+        # Highlighted dark gray (#212121) for المقرر and رمز المقرر
+        excel_rows_html += f'<td style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{name_val}</td>'
+        excel_rows_html += f'<td style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{code_val}</td>'
+        excel_rows_html += "</tr>"
+
+    excel_table_html = f"""
+    <style>
+        .custom-excel-table {{
+            width: 100% !important;
+            border-collapse: collapse !important;
+            font-family: 'Tajawal', sans-serif !important;
+            font-size: 14px !important;
+            background-color: #000000 !important;
+            color: #ffffff !important;
+            border: 1px solid #333333 !important;
+        }}
+        .custom-excel-table th, .custom-excel-table td {{
+            border: 1px solid #333333 !important;
+            padding: 12px 10px !important;
+            text-align: center !important;
+            vertical-align: middle !important;
+            border-radius: 0px !important;
+            color: #ffffff;
+        }}
+        .custom-excel-table th {{
+            background-color: #212121 !important;
+            color: #ffffff !important;
+        }}
+    </style>
+    <div style="width: 100%; overflow-x: auto; margin-bottom: 20px;">
+        <table dir="ltr" class="custom-excel-table">
+            <thead>
+                <tr>
+                    <th>الحالة</th>
+                    <th>المحاضر</th>
+                    <th>الوقت</th>
+                    <th>رقم القاعة</th>
+                    <th>رقم الشعبة</th>
+                    <th style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">المقرر</th>
+                    <th style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">رمز المقرر</th>
+                </tr>
+            </thead>
+            <tbody>
+                {excel_rows_html}
+            </tbody>
+        </table>
+    </div>
+    """
+
+    st.markdown(excel_table_html, unsafe_allow_html=True)
+
+# =============================================================================================================================
+# =============================================================================================================================
+# =============================================================================================================================
