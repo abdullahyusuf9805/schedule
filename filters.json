@@ -1,7 +1,7 @@
 {
   "avail_closed": false,
-  "avail_enrolled": false,
-  "avail_opened": false,
+  "avail_enrolled": true,
+  "avail_opened": true,
   "chk_1": false,
   "chk_2": false,
   "chk_3": false,
