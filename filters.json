@@ -21,11 +21,11 @@
   "preset_all": false,
   "preset_evening": false,
   "preset_except_mon": false,
-  "preset_morning": true,
+  "preset_morning": false,
   "preset_only_mon": false,
   "prev_slide_2": [
     8,
-    12
+    14
   ],
   "req_أصل 3202": [
     "عاصم بن مشعل بن عوض الله المغذوي العوفي",
@@ -67,11 +67,11 @@
   ],
   "slide_1": [
     8,
-    12
+    14
   ],
   "slide_2": [
     8,
-    12
+    14
   ],
   "slide_3": [
     8,
