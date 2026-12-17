@@ -1,7 +1,7 @@
 {
-  "avail_closed": true,
-  "avail_enrolled": true,
-  "avail_opened": true,
+  "avail_closed": false,
+  "avail_enrolled": false,
+  "avail_opened": false,
   "ban_أصل 3202": [
     "عبدالله اياد عبدالله المحطب",
     "يوسف محسن عابد الصاعدي الحربي",
@@ -17,11 +17,11 @@
   "ban_لغة 3023": [
     "سالم عبدالله سعدالله الزهراني"
   ],
-  "chk_1": true,
-  "chk_2": true,
-  "chk_3": true,
-  "chk_4": true,
-  "chk_5": true,
+  "chk_1": false,
+  "chk_2": false,
+  "chk_3": false,
+  "chk_4": false,
+  "chk_5": false,
   "global_ban_halls": [
     "SHR 002"
   ],
@@ -29,7 +29,7 @@
     "7310"
   ],
   "global_exceptions": "",
-  "global_included": "5-16",
+  "global_included": "",
   "global_req_halls": [],
   "global_req_shubas": [],
   "preset_all": false,
