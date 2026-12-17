@@ -2504,23 +2504,22 @@ else:
         code_val = s.get('code', '')
 
         is_enrolled_status = (status_val == "مسجلة")
+        row_bg = "#0f2213" if is_enrolled_status else "#000000"
+        subj_bg = "#192e1d" if is_enrolled_status else "#212121"
         status_color = "#75d466" if is_enrolled_status else "#ffffff"
         status_weight = "bold" if is_enrolled_status else "normal"
 
         excel_rows_html += "<tr>"
-        # Status cell highlights "مسجلة" in bold green
         excel_rows_html += (
-            f'<td style="background-color: #000000; color: {status_color} !important; '
+            f'<td style="background-color: {row_bg} !important; color: {status_color} !important; '
             f'font-weight: {status_weight} !important; border: 1px solid #333333;">{status_val}</td>'
         )
-        # Standard black background for columns 2 to 5
-        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{teacher_val}</td>'
-        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{venue_val}</td>'
-        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{hall_val}</td>'
-        excel_rows_html += f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{id_val}</td>'
-        # Highlighted dark gray (#212121) for المقرر and رمز المقرر
-        excel_rows_html += f'<td style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{name_val}</td>'
-        excel_rows_html += f'<td style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{code_val}</td>'
+        excel_rows_html += f'<td style="background-color: {row_bg} !important; color: #ffffff; border: 1px solid #333333;">{teacher_val}</td>'
+        excel_rows_html += f'<td style="background-color: {row_bg} !important; color: #ffffff; border: 1px solid #333333;">{venue_val}</td>'
+        excel_rows_html += f'<td style="background-color: {row_bg} !important; color: #ffffff; border: 1px solid #333333;">{hall_val}</td>'
+        excel_rows_html += f'<td style="background-color: {row_bg} !important; color: #ffffff; border: 1px solid #333333;">{id_val}</td>'
+        excel_rows_html += f'<td style="background-color: {subj_bg} !important; color: #ffffff; border: 1px solid #333333;">{name_val}</td>'
+        excel_rows_html += f'<td style="background-color: {subj_bg} !important; color: #ffffff; border: 1px solid #333333;">{code_val}</td>'
         excel_rows_html += "</tr>"
 
     excel_table_html = f"""
@@ -2568,7 +2567,7 @@ else:
     """
 
     st.markdown(excel_table_html, unsafe_allow_html=True)
-
+    
 # =============================================================================================================================
 # =============================================================================================================================
 # =============================================================================================================================
