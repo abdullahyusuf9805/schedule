@@ -2497,11 +2497,25 @@ else:
         s = re.sub(r"\.0$", "", str(val).strip())
         return str(int(s)) if s.isdigit() else s
 
-    enrolled_id_set = (
-        {_norm_shuba(x) for x in enrolled_ids if str(x).strip()}
-        if "enrolled_ids" in globals()
-        else set()
-    )
+    enrolled_id_set = set()
+    for raw_id in str(st.session_state.get("auto_enrolled", "")).split(","):
+        if raw_id.strip():
+            enrolled_id_set.add(_norm_shuba(raw_id))
+
+    if "enrolled_ids" in globals() and enrolled_ids:
+        for raw_id in enrolled_ids:
+            if str(raw_id).strip():
+                enrolled_id_set.add(_norm_shuba(raw_id))
+
+    if not enrolled_id_set and os.path.exists("enrolled.html"):
+        with open("enrolled.html", "r", encoding="utf-8") as f:
+            soup_enc_view = BeautifulSoup(f.read(), "html.parser")
+            for tr in soup_enc_view.find_all("tr", class_=lambda c: c in ["ROW1", "ROW2"]):
+                cols = tr.find_all("td", recursive=False)
+                if len(cols) >= 4:
+                    sh = cols[3].text.strip()
+                    if sh.isdigit():
+                        enrolled_id_set.add(_norm_shuba(sh))
 
     excel_rows_html = ""
     for s in active_sched:
@@ -2513,56 +2527,75 @@ else:
         name_val = s.get('name', '')
         code_val = s.get('code', '')
 
-        is_enrolled_status = ("مسجلة" in status_val) or (_norm_shuba(id_val) in enrolled_id_set)
+        is_enrolled_status = ("مسجل" in status_val) or (_norm_shuba(id_val) in enrolled_id_set)
+
         if is_enrolled_status:
-            status_val = "مسجلة"
-            status_cell_html = (
-                '<td style="background-color: #163820; border: 1px solid #333333; padding: 10px;">'
-                '<span style="display: inline-block; background-color: rgba(117, 212, 102, 0.22); '
-                'color: #82f274; border: 1px solid #59b350; border-radius: 6px; '
-                'padding: 3px 12px; font-weight: 700;">مسجلة</span>'
-                '</td>'
+            status_cell = (
+                '<td style="background-color: #1f5130 !important; color: #9eff91 !important; '
+                'font-weight: 700 !important; border: 1px solid #333333 !important; '
+                'padding: 12px 10px !important; text-align: center !important;">مسجلة</td>'
             )
-            row_bg = "#0e2415"
-            subj_bg = "#173320"
+            row_bg = "#122e1b"
+            subj_bg = "#193f25"
         else:
-            status_cell_html = (
-                f'<td style="background-color: #000000; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{status_val}</td>'
+            status_cell = (
+                f'<td style="background-color: #000000 !important; color: #ffffff !important; '
+                f'border: 1px solid #333333 !important; padding: 12px 10px !important; '
+                f'text-align: center !important;">{status_val}</td>'
             )
             row_bg = "#000000"
             subj_bg = "#212121"
 
+        td_row = (
+            f'background-color: {row_bg} !important; color: #ffffff !important; '
+            f'border: 1px solid #333333 !important; padding: 12px 10px !important; '
+            f'text-align: center !important;'
+        )
+        td_subj = (
+            f'background-color: {subj_bg} !important; color: #ffffff !important; '
+            f'border: 1px solid #333333 !important; padding: 12px 10px !important; '
+            f'text-align: center !important;'
+        )
+
         excel_rows_html += (
             "<tr>"
-            f"{status_cell_html}"
-            f'<td style="background-color: {row_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{teacher_val}</td>'
-            f'<td style="background-color: {row_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{venue_val}</td>'
-            f'<td style="background-color: {row_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{hall_val}</td>'
-            f'<td style="background-color: {row_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{id_val}</td>'
-            f'<td style="background-color: {subj_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{name_val}</td>'
-            f'<td style="background-color: {subj_bg}; color: #ffffff; border: 1px solid #333333; padding: 12px 10px;">{code_val}</td>'
+            f"{status_cell}"
+            f'<td style="{td_row}">{teacher_val}</td>'
+            f'<td style="{td_row}">{venue_val}</td>'
+            f'<td style="{td_row}">{hall_val}</td>'
+            f'<td style="{td_row}">{id_val}</td>'
+            f'<td style="{td_subj}">{name_val}</td>'
+            f'<td style="{td_subj}">{code_val}</td>'
             "</tr>"
         )
 
-    excel_table_html = (
-        '<div style="width: 100%; overflow-x: auto; margin-bottom: 20px;">'
-        '<table dir="ltr" style="width: 100%; border-collapse: collapse; font-family: \'Tajawal\', sans-serif; '
-        'font-size: 14px; background-color: #000000; color: #ffffff; border: 1px solid #333333; text-align: center;">'
-        '<thead><tr>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">الحالة</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">المحاضر</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">الوقت</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">رقم القاعة</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">رقم الشعبة</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">المقرر</th>'
-        '<th style="background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 12px 10px; text-align: center;">رمز المقرر</th>'
-        '</tr></thead>'
-        f'<tbody>{excel_rows_html}</tbody>'
-        '</table>'
-        '</div>'
+    th_style = (
+        "background-color: #212121 !important; color: #ffffff !important; "
+        "border: 1px solid #333333 !important; padding: 12px 10px !important; "
+        "text-align: center !important;"
     )
 
-    st.markdown(excel_table_html, unsafe_allow_html=True)    
+    excel_table_html = (
+        '<div style="width: 100%; overflow-x: auto; margin-bottom: 20px;">'
+        '<table dir="ltr" style="width: 100% !important; border-collapse: collapse !important; '
+        'font-family: \'Tajawal\', sans-serif !important; font-size: 14px !important; '
+        'background-color: #000000 !important; color: #ffffff !important; border: 1px solid #333333 !important;">'
+        "<thead><tr>"
+        f'<th style="{th_style}">الحالة</th>'
+        f'<th style="{th_style}">المحاضر</th>'
+        f'<th style="{th_style}">الوقت</th>'
+        f'<th style="{th_style}">رقم القاعة</th>'
+        f'<th style="{th_style}">رقم الشعبة</th>'
+        f'<th style="{th_style}">المقرر</th>'
+        f'<th style="{th_style}">رمز المقرر</th>'
+        "</tr></thead>"
+        f"<tbody>{excel_rows_html}</tbody>"
+        "</table>"
+        "</div>"
+    )
+
+    st.markdown(excel_table_html, unsafe_allow_html=True)
+    
 # =============================================================================================================================
 # =============================================================================================================================
 # =============================================================================================================================
