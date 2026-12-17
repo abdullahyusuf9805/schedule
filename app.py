@@ -2492,78 +2492,125 @@ else:
 
 
 
-
-
 # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
     st.subheader("B. Excel View")
 
-    enrolled_id_set = {
-        str(int(x.strip())) if str(x).strip().isdigit() else str(x).strip()
-        for x in enrolled_ids
-        if str(x).strip()
-    }
+    def _norm_id(val):
+        s = re.sub(r"\.0$", "", str(val).strip())
+        return str(int(s)) if s.isdigit() else s
 
-    th_style = (
-        "background-color:#212121; color:#ffffff; border:1px solid #333333; "
-        "padding:12px 10px; text-align:center; font-weight:bold;"
-    )
-    td_normal = (
-        "background-color:#000000; color:#ffffff; border:1px solid #333333; "
-        "padding:12px 10px; text-align:center;"
-    )
-    td_subj = (
-        "background-color:#212121; color:#ffffff; border:1px solid #333333; "
-        "padding:12px 10px; text-align:center;"
-    )
-    td_enrolled = (
-        "background-color:#184226; color:#82f274; font-weight:bold; "
-        "border:1px solid #333333; padding:12px 10px; text-align:center;"
-    )
+    enrolled_id_set = set()
+    for raw_id in str(st.session_state.get("auto_enrolled", "")).split(","):
+        if raw_id.strip():
+            enrolled_id_set.add(_norm_id(raw_id))
+    if "enrolled_ids" in globals() and enrolled_ids:
+        for raw_id in enrolled_ids:
+            if str(raw_id).strip():
+                enrolled_id_set.add(_norm_id(raw_id))
 
-    excel_table_html = (
-        "<div style='width:100%; overflow-x:auto; margin-bottom:20px;'>"
-        "<table dir='ltr' style='width:100%; border-collapse:collapse; "
-        "font-family:\"Tajawal\", sans-serif; font-size:14px; "
-        "background-color:#000000; color:#ffffff; border:1px solid #333333;'>"
-        "<tr>"
-        f"<th style='{th_style}'>الحالة</th>"
-        f"<th style='{th_style}'>المحاضر</th>"
-        f"<th style='{th_style}'>الوقت</th>"
-        f"<th style='{th_style}'>رقم القاعة</th>"
-        f"<th style='{th_style}'>رقم الشعبة</th>"
-        f"<th style='{th_style}'>المقرر</th>"
-        f"<th style='{th_style}'>رمز المقرر</th>"
-        "</tr>"
-    )
-
+    excel_rows_html = ""
     for s in active_sched:
         status_val = str(s.get("status", "مفتوحة")).strip()
         teacher_val = s.get("teacher", "")
         venue_val = s.get("venue", "")
         hall_val = str(s.get("hall", "")).replace("ش", "").replace("SHR", "").strip()
         id_raw = str(s.get("id", "")).strip()
-        id_norm = str(int(id_raw)) if id_raw.isdigit() else id_raw
         name_val = s.get("name", "")
         code_val = s.get("code", "")
 
-        is_enrolled_status = ("مسجل" in status_val) or (id_norm in enrolled_id_set)
+        is_enrolled_status = ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set)
 
         if is_enrolled_status:
-            status_cell = f"<td style='{td_enrolled}'><b>مسجلة</b></td>"
+            status_cell = '<td class="enrolled-cell">مسجلة</td>'
         else:
-            status_cell = f"<td style='{td_normal}'>{status_val}</td>"
+            status_cell = f'<td class="normal-cell">{status_val}</td>'
 
-        excel_table_html += (
+        excel_rows_html += (
             "<tr>"
             f"{status_cell}"
-            f"<td style='{td_normal}'>{teacher_val}</td>"
-            f"<td style='{td_normal}'>{venue_val}</td>"
-            f"<td style='{td_normal}'>{hall_val}</td>"
-            f"<td style='{td_normal}'>{id_raw}</td>"
-            f"<td style='{td_subj}'>{name_val}</td>"
-            f"<td style='{td_subj}'>{code_val}</td>"
+            f'<td class="normal-cell">{teacher_val}</td>'
+            f'<td class="normal-cell">{venue_val}</td>'
+            f'<td class="normal-cell">{hall_val}</td>'
+            f'<td class="normal-cell">{id_raw}</td>'
+            f'<td class="subj-cell">{name_val}</td>'
+            f'<td class="subj-cell">{code_val}</td>'
             "</tr>"
         )
 
-    excel_table_html += "</table></div>"
-    st.markdown(excel_table_html, unsafe_allow_html=True)
+    excel_iframe_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+        <style>
+            * {{ box-sizing: border-box; }}
+            html, body {{
+                margin: 0;
+                padding: 0;
+                background-color: #000000;
+                font-family: 'Tajawal', sans-serif;
+            }}
+            .wrap {{
+                width: 100%;
+                overflow-x: auto;
+            }}
+            table {{
+                width: 100%;
+                border-collapse: collapse;
+                font-size: 14px;
+                background-color: #000000;
+                color: #ffffff;
+                border: 1px solid #333333;
+            }}
+            th, td {{
+                border: 1px solid #333333;
+                padding: 12px 10px;
+                text-align: center;
+                vertical-align: middle;
+            }}
+            th {{
+                background-color: #212121;
+                color: #ffffff;
+                font-weight: 700;
+            }}
+            td.normal-cell {{
+                background-color: #000000;
+                color: #ffffff;
+            }}
+            td.subj-cell {{
+                background-color: #212121;
+                color: #ffffff;
+            }}
+            td.enrolled-cell {{
+                background-color: #164023;
+                color: #8aff7a;
+                font-weight: 700;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="wrap">
+            <table dir="ltr">
+                <thead>
+                    <tr>
+                        <th>الحالة</th>
+                        <th>المحاضر</th>
+                        <th>الوقت</th>
+                        <th>رقم القاعة</th>
+                        <th>رقم الشعبة</th>
+                        <th>المقرر</th>
+                        <th>رمز المقرر</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {excel_rows_html}
+                </tbody>
+            </table>
+        </div>
+    </body>
+    </html>
+    """
+
+    table_height = 68 + (len(active_sched) * 52)
+    components.html(excel_iframe_html, height=table_height, scrolling=True)
