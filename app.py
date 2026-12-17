@@ -1059,23 +1059,32 @@ def _render_auto_sync_status():
 # ==========================================
 # 5. SIDEBAR - FETCH PORTAL DATA (CONTAINER)
 # ==========================================
-if "sso_logged_in" not in st.session_state:
-    st.session_state.sso_logged_in = False
-if "portal_user" not in st.session_state:
-    st.session_state.portal_user = ""
+mgr = _get_portal_manager()
+
 if "sync_notice" not in st.session_state:
     st.session_state.sync_notice = None
-if "auto_sync_enabled" not in st.session_state:
-    st.session_state.auto_sync_enabled = False
-if "last_auto_check" not in st.session_state:
-    st.session_state.last_auto_check = ""
-if "last_sync_ts" not in st.session_state:
-    st.session_state.last_sync_ts = 0.0
+if "seen_sync_count" not in st.session_state:
+    st.session_state.seen_sync_count = mgr["sync_count"]
+if "auto_sync_toggle" not in st.session_state:
+    st.session_state.auto_sync_toggle = mgr["auto_sync_enabled"]
+
+# Pull latest background-synced HTML into this browser tab if behind
+if mgr["latest_live_html"] and mgr["sync_count"] > st.session_state.seen_sync_count:
+    st.session_state.seen_sync_count = mgr["sync_count"]
+    st.session_state.live_html_data = mgr["latest_live_html"]
+    st.session_state.auto_enrolled = mgr["latest_auto_enrolled"]
+
+
+def _on_auto_sync_toggle_change():
+    m = _get_portal_manager()
+    m["auto_sync_enabled"] = bool(st.session_state.get("auto_sync_toggle", False))
+    if m["auto_sync_enabled"] and m["sso_logged_in"]:
+        _ensure_auto_sync_thread_running(m)
+
 
 with st.sidebar.container(border=True):
     st.markdown("### 🌐 Sync Data From Portal")
 
-    # Show status feedback from the previous sync rerun
     if st.session_state.get("sync_notice"):
         notice_type, notice_msg = st.session_state.sync_notice
         if notice_type == "success":
@@ -1086,94 +1095,38 @@ with st.sidebar.container(border=True):
             st.error(notice_msg)
         st.session_state.sync_notice = None
 
-    # Auto-clean flag if Chromium closed/crashed in the background
-    if st.session_state.sso_logged_in and not is_driver_alive(st.session_state.live_driver):
+    # Auto-clean if Chromium closed/crashed while idle
+    if mgr["sso_logged_in"] and not mgr["is_syncing"] and not is_driver_alive(mgr.get("driver")):
         close_portal_session()
 
-    # --- PHASE 3: SSO Parked & Active (1-Click + Auto Sync) ---
-    if st.session_state.sso_logged_in:
+    # --- PHASE 3: SSO Parked & Active (Background 1-Min Auto-Sync + 1-Click Sync) ---
+    if mgr["sso_logged_in"]:
+        if mgr["auto_sync_enabled"]:
+            _ensure_auto_sync_thread_running(mgr)
+
         st.markdown(
-            f"<p style='color: #75d466; font-size: 13px; padding-bottom: 14px;'>"
-            f"🟢 SSO Connected ({st.session_state.portal_user}) — Ready for 1-click sync"
+            f"<p style='color: #75d466; font-size: 13px; padding-bottom: 12px;'>"
+            f"🟢 SSO Connected ({mgr['portal_user']}) — Auto-Sync Ready"
             f"</p>",
             unsafe_allow_html=True,
         )
 
-        auto_sync_on = st.toggle(
+        st.toggle(
             "⏱️ Auto-Sync every 1 min",
-            key="auto_sync_enabled",
+            key="auto_sync_toggle",
+            on_change=_on_auto_sync_toggle_change,
         )
 
-        if auto_sync_on:
-            @st.fragment(run_every=60)
-            def _auto_sync_poller():
-                if not st.session_state.get("sso_logged_in") or not st.session_state.get("auto_sync_enabled"):
-                    return
-
-                # Skip redundant immediate scrape right after a fresh sync/rerun
-                elapsed = time.time() - st.session_state.get("last_sync_ts", 0.0)
-                if elapsed < 50:
-                    last_chk = st.session_state.get("last_auto_check") or "just now"
-                    st.markdown(
-                        f"<p style='color: #a0a0a0; font-size: 12px; padding-bottom: 10px;'>"
-                        f"⏱️ Auto-sync active (last sync: {last_chk})"
-                        f"</p>",
-                        unsafe_allow_html=True,
-                    )
-                    return
-
-                ksa_now = (datetime.utcnow() + timedelta(hours=3)).strftime("%I:%M:%S %p")
-                try:
-                    raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(
-                        st.session_state.portal_user
-                    )
-                    changed = save_and_push_scraped_data(
-                        raw_live_html,
-                        raw_enrolled_html,
-                        auto_enrolled,
-                        st.session_state.portal_user,
-                        only_push_if_changed=True,
-                    )
-                    st.session_state.last_auto_check = ksa_now
-
-                    if changed:
-                        st.rerun(scope="app")
-                    else:
-                        st.markdown(
-                            f"<p style='color: #a0a0a0; font-size: 12px; padding-bottom: 10px;'>"
-                            f"🔄 Checked at {ksa_now} — no changes"
-                            f"</p>",
-                            unsafe_allow_html=True,
-                        )
-                except SSOSessionExpiredError as exp_e:
-                    st.session_state.auto_sync_enabled = False
-                    st.session_state.sync_notice = ("warning", f"⚠️ {exp_e}")
-                    st.rerun(scope="app")
-                except Exception as e:
-                    st.markdown(
-                        f"<p style='color: #ff6b6b; font-size: 12px; padding-bottom: 10px;'>"
-                        f"⚠️ Check failed at {ksa_now}: {e}"
-                        f"</p>",
-                        unsafe_allow_html=True,
-                    )
-
-            _auto_sync_poller()
+        _render_auto_sync_status()
 
         if st.button("⚡ Sync Now (1-Click)", type="primary", use_container_width=True):
             with st.spinner("Quick syncing from eRegister..."):
                 try:
-                    raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(
-                        st.session_state.portal_user
-                    )
-                    save_and_push_scraped_data(
-                        raw_live_html,
-                        raw_enrolled_html,
-                        auto_enrolled,
-                        st.session_state.portal_user,
-                    )
-                    st.session_state.last_auto_check = (
-                        datetime.utcnow() + timedelta(hours=3)
-                    ).strftime("%I:%M:%S %p")
+                    notice_type, notice_msg = _run_locked_sync(mgr, only_push_if_changed=False)
+                    st.session_state.seen_sync_count = mgr["sync_count"]
+                    st.session_state.live_html_data = mgr["latest_live_html"]
+                    st.session_state.auto_enrolled = mgr["latest_auto_enrolled"]
+                    st.session_state.sync_notice = (notice_type, notice_msg)
                     st.rerun()
                 except SSOSessionExpiredError as exp_e:
                     st.session_state.sync_notice = ("warning", f"⚠️ {exp_e}")
@@ -1200,7 +1153,6 @@ with st.sidebar.container(border=True):
 
     # --- PHASE 2: The UI Form ---
     else:
-        # Dynamically invert, remove background, and inject the CAPTCHA
         if st.session_state.get("captcha_img_bytes"):
             try:
                 image_stream = io.BytesIO(st.session_state.captcha_img_bytes)
@@ -1254,25 +1206,22 @@ with st.sidebar.container(border=True):
                 with st.spinner("Logging into SSO & Fetching Data..."):
                     try:
                         login_sso_with_captcha(portal_user, portal_pass, user_captcha)
-                        raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(portal_user)
-                        save_and_push_scraped_data(
-                            raw_live_html,
-                            raw_enrolled_html,
-                            auto_enrolled,
-                            portal_user,
-                        )
-                        st.session_state.last_auto_check = (
-                            datetime.utcnow() + timedelta(hours=3)
-                        ).strftime("%I:%M:%S %p")
+                        notice_type, notice_msg = _run_locked_sync(mgr, only_push_if_changed=False)
+                        _ensure_auto_sync_thread_running(mgr)
+                        st.session_state.seen_sync_count = mgr["sync_count"]
+                        st.session_state.live_html_data = mgr["latest_live_html"]
+                        st.session_state.auto_enrolled = mgr["latest_auto_enrolled"]
+                        st.session_state.sync_notice = (notice_type, notice_msg)
                         st.rerun()
                     except SSOSessionExpiredError as exp_e:
                         st.error(f"Session expired: {exp_e}")
                         st.stop()
                     except Exception as e:
                         st.error(f"Sync failed: {e}")
-                        if not st.session_state.sso_logged_in:
+                        if not mgr["sso_logged_in"]:
                             close_portal_session()
                         st.stop()
+
 
 
 # ==========================================
