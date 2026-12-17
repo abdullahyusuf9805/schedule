@@ -25,7 +25,9 @@
   "global_ban_halls": [
     "SHR 002"
   ],
-  "global_ban_shubas": [],
+  "global_ban_shubas": [
+    "7310"
+  ],
   "global_exceptions": "",
   "global_included": "5-16",
   "global_req_halls": [],
