@@ -2521,7 +2521,7 @@ else:
         is_enrolled_status = ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set)
 
         if is_enrolled_status:
-            status_cell = '<td class="enrolled-cell">مسجلة</td>'
+            status_cell = '<td class="enrolled-cell">✅</td>'
         else:
             status_cell = f'<td class="normal-cell">{status_val}</td>'
 
