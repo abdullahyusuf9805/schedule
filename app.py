@@ -2491,7 +2491,6 @@ else:
     st.markdown(html_grid, unsafe_allow_html=True)
 
 
-
 # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
     st.subheader("B. Excel View")
 
@@ -2521,7 +2520,7 @@ else:
         is_enrolled_status = ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set)
 
         if is_enrolled_status:
-            status_cell = '<td class="enrolled-cell">✅</td>'
+            status_cell = '<td class="enrolled-cell">مسجلة</td>'
         else:
             status_cell = f'<td class="normal-cell">{status_val}</td>'
 
@@ -2583,9 +2582,10 @@ else:
                 color: #ffffff;
             }}
             td.enrolled-cell {{
-                background-color: #164023;
-                color: #8aff7a;
+                background-color: #1a2218;
+                color: #82f274;
                 font-weight: 700;
+                box-shadow: inset 0 0 0 2px #75d466;
             }}
         </style>
     </head>
@@ -2612,5 +2612,5 @@ else:
     </html>
     """
 
-    table_height = 68 + (len(active_sched) * 52)
+    table_height = 60 + (len(active_sched) * 56)
     components.html(excel_iframe_html, height=table_height, scrolling=True)
