@@ -18,14 +18,14 @@
   "global_included": "5-16",
   "global_req_halls": [],
   "global_req_shubas": [],
-  "preset_all": false,
+  "preset_all": true,
   "preset_evening": false,
   "preset_except_mon": false,
   "preset_morning": false,
   "preset_only_mon": false,
   "prev_slide_2": [
     8,
-    15
+    17
   ],
   "req_أصل 3202": [
     "عاصم بن مشعل بن عوض الله المغذوي العوفي",
@@ -56,22 +56,22 @@
   ],
   "slide_1": [
     8,
-    15
+    17
   ],
   "slide_2": [
     8,
-    15
+    17
   ],
   "slide_3": [
     8,
-    15
+    17
   ],
   "slide_4": [
     8,
-    12
+    17
   ],
   "slide_5": [
     8,
-    12
+    17
   ]
 }
