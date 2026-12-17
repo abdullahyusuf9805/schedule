@@ -1267,7 +1267,7 @@ if not enrolled_ids and os.path.exists("enrolled.html"):
 if "STATUS" in raw_df.columns and enrolled_ids:
     raw_df.loc[
         raw_df["ID"].astype(str).str.strip().isin(enrolled_ids), "STATUS"
-    ] = "مسجلة"
+    ] = "✅"
 
 
 # ==========================================
