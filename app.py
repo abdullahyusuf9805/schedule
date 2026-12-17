@@ -476,9 +476,36 @@ st.markdown(
 # ==========================================
 # 4. FUNCTIONS LOGIC
 # ==========================================
+import threading
+
 
 class SSOSessionExpiredError(Exception):
     pass
+
+
+@st.cache_resource
+def _get_portal_manager():
+    return {
+        "lock": threading.Lock(),
+        "driver": None,
+        "sso_logged_in": False,
+        "portal_user": "",
+        "auto_sync_enabled": False,
+        "is_syncing": False,
+        "last_sync_ts": 0.0,
+        "last_check_str": "",
+        "last_status": "",
+        "last_error": "",
+        "latest_live_html": None,
+        "latest_enrolled_html": None,
+        "latest_auto_enrolled": "",
+        "sync_count": 0,
+        "session_expired": False,
+        "github_token": None,
+        "github_repo": None,
+        "stop_event": None,
+        "worker_thread": None,
+    }
 
 
 def is_driver_alive(driver):
@@ -491,22 +518,41 @@ def is_driver_alive(driver):
         return False
 
 
+def _stop_worker_thread(mgr):
+    stop_ev = mgr.get("stop_event")
+    if stop_ev is not None:
+        stop_ev.set()
+    mgr["stop_event"] = None
+    mgr["worker_thread"] = None
+
+
 def close_portal_session():
-    driver = st.session_state.get("live_driver")
-    if driver is not None:
-        try:
-            driver.quit()
-        except Exception:
-            pass
+    mgr = _get_portal_manager()
+    _stop_worker_thread(mgr)
+
+    with mgr["lock"]:
+        for drv in (mgr.get("driver"), st.session_state.get("live_driver")):
+            if drv is not None:
+                try:
+                    drv.quit()
+                except Exception:
+                    pass
+        mgr["driver"] = None
+        mgr["sso_logged_in"] = False
+        mgr["portal_user"] = ""
+        mgr["auto_sync_enabled"] = False
+        mgr["is_syncing"] = False
+        mgr["last_status"] = ""
+        mgr["last_error"] = ""
+        mgr["session_expired"] = False
+
     st.session_state.live_driver = None
-    st.session_state.sso_logged_in = False
     st.session_state.waiting_for_captcha = False
     st.session_state.captcha_img_bytes = None
-    st.session_state.auto_sync_enabled = False
+    st.session_state.auto_sync_toggle = False
 
 
 def init_browser_and_get_captcha():
-    # Close any previous lingering browser before opening a fresh one
     close_portal_session()
 
     options = Options()
@@ -521,6 +567,7 @@ def init_browser_and_get_captcha():
     service = Service("/usr/bin/chromedriver")
 
     driver = webdriver.Chrome(service=service, options=options)
+    driver.set_page_load_timeout(30)
 
     try:
         driver.get("https://sso.iu.edu.sa")
@@ -550,58 +597,15 @@ def init_browser_and_get_captcha():
         raise Exception(f"Failed to initialize login page. {str(e)}")
 
 
-def login_sso_with_captcha(username, password, captcha_val):
-    driver = st.session_state.live_driver
+def _scrape_with_driver(driver, username):
     if not is_driver_alive(driver):
-        close_portal_session()
-        raise Exception("Browser session expired before login. Please click Login again.")
-
-    try:
-        text_inputs = WebDriverWait(driver, 10).until(
-            EC.presence_of_all_elements_located((By.XPATH, "//input[@type='text' and not(@type='hidden')]"))
-        )
-        user_field = text_inputs[0]
-        captcha_input = text_inputs[-1]
-        pass_field = driver.find_element(By.XPATH, "//input[@type='password']")
-
-        user_field.clear()
-        user_field.send_keys(username)
-        pass_field.clear()
-        pass_field.send_keys(password)
-        captcha_input.clear()
-        captcha_input.send_keys(captcha_val)
-
-        time.sleep(0.5)
-        captcha_input.send_keys(Keys.RETURN)
-
-        try:
-            WebDriverWait(driver, 15).until(EC.url_contains("Dashboard"))
-        except Exception:
-            driver.save_screenshot("error_screenshot.png")
-            raise Exception("Login rejected! Please check your Student ID, Password, or CAPTCHA.")
-
-        # Keep browser alive on sso.iu.edu.sa for fast 1-click & auto re-syncs
-        st.session_state.portal_user = username
-        st.session_state.sso_logged_in = True
-        st.session_state.waiting_for_captcha = False
-        st.session_state.captcha_img_bytes = None
-
-    except Exception:
-        close_portal_session()
-        raise
-
-
-def scrape_eregister_from_active_sso(username):
-    driver = st.session_state.live_driver
-    if not is_driver_alive(driver):
-        close_portal_session()
         raise SSOSessionExpiredError("Browser session closed. Please login again.")
 
+    expired = False
     try:
         ksa_time = datetime.utcnow() + timedelta(hours=3)
         time_str = ksa_time.strftime("%d/%m/%Y at %I:%M %p")
 
-        # Jump from parked sso.iu.edu.sa straight into eRegister (auto-auth via SSO cookie)
         driver.get("https://cas.iu.edu.sa/cas/eregister")
 
         def _eregister_or_login_loaded(drv):
@@ -618,7 +622,7 @@ def scrape_eregister_from_active_sso(username):
 
         landing_state = WebDriverWait(driver, 35).until(_eregister_or_login_loaded)
         if landing_state == "login_required":
-            close_portal_session()
+            expired = True
             raise SSOSessionExpiredError("SSO session expired. Please login again.")
 
         # 1. Scrape Enrolled Courses
@@ -632,7 +636,6 @@ def scrape_eregister_from_active_sso(username):
         )
         driver.execute_script("arguments[0].click();", enrolled_menu)
 
-        # Wait briefly for enrolled rows (short fallback in case 0 courses are enrolled)
         try:
             WebDriverWait(driver, 4).until(
                 lambda d: any(
@@ -683,7 +686,6 @@ def scrape_eregister_from_active_sso(username):
         )
         driver.execute_script("arguments[0].click();", course_plan_menu)
 
-        # Wait directly for the course table's :section inputs
         try:
             WebDriverWait(driver, 15).until(
                 EC.presence_of_element_located((By.CSS_SELECTOR, "input[id$=':section']"))
@@ -694,7 +696,6 @@ def scrape_eregister_from_active_sso(username):
 
         soup = BeautifulSoup(driver.page_source, "html.parser")
 
-        # Remove the motivational/alert messages table before searching
         for msg_el in soup.find_all(id=lambda x: x and "dataTblMessages" in x):
             if msg_el.parent is None:
                 continue
@@ -704,7 +705,6 @@ def scrape_eregister_from_active_sso(username):
 
         target_tbody = None
 
-        # Walk up from an actual :section input to its innermost 7+ column <tbody>
         section_input_tag = soup.find("input", id=lambda x: x and x.endswith(":section"))
         if section_input_tag:
             for parent_tbody in section_input_tag.find_parents("tbody"):
@@ -713,7 +713,6 @@ def scrape_eregister_from_active_sso(username):
                     target_tbody = parent_tbody
                     break
 
-        # Fallback: inspect innermost <tbody> tags first
         if target_tbody is None:
             for tbody in reversed(soup.find_all("tbody")):
                 direct_rows = tbody.find_all("tr", recursive=False)
@@ -729,10 +728,9 @@ def scrape_eregister_from_active_sso(username):
         return final_html, raw_enrolled_html, enrolled_str
 
     finally:
-        # Park Chromium back on sso.iu.edu.sa so it stays logged in and ready for the next sync
-        if st.session_state.get("sso_logged_in") and is_driver_alive(st.session_state.get("live_driver")):
+        if not expired and is_driver_alive(driver):
             try:
-                st.session_state.live_driver.get("https://sso.iu.edu.sa")
+                driver.get("https://sso.iu.edu.sa")
             except Exception:
                 pass
 
@@ -743,7 +741,6 @@ def parse_html_to_dataframe(html_content):
 
     rows = soup.find_all("tr")
     for row in rows:
-        # Inspect direct <td> children only so outer wrapper rows are skipped
         cols = row.find_all("td", recursive=False)
         if not cols or len(cols) < 7:
             continue
@@ -755,7 +752,6 @@ def parse_html_to_dataframe(html_content):
             "input", id=lambda x: x and x.endswith(":section")
         )
 
-        # Ignore message banners, headers, and popup tables
         if not instructor_input and not section_input:
             continue
 
@@ -834,14 +830,13 @@ def _strip_sync_time(html_str):
     return re.sub(r"<!--\s*SYNC_TIME:.*?-->\s*", "", html_str or "").strip()
 
 
-def save_and_push_scraped_data(
-    raw_live_html, raw_enrolled_html, auto_enrolled, student_id, only_push_if_changed=False
+def _save_and_push_worker_data(
+    mgr, raw_live_html, raw_enrolled_html, auto_enrolled, student_id, only_push_if_changed=False
 ):
-    # Guard: prevent overwriting data.html if no valid courses were scraped
     if parse_html_to_dataframe(raw_live_html).empty:
         raise Exception("Scraped table had no valid courses. Existing data.html was not overwritten.")
 
-    prev_live_html = st.session_state.get("live_html_data") or ""
+    prev_live_html = mgr.get("latest_live_html") or ""
     if not prev_live_html and os.path.exists("data.html"):
         with open("data.html", "r", encoding="utf-8") as f:
             prev_live_html = f.read()
@@ -858,35 +853,207 @@ def save_and_push_scraped_data(
         or _strip_sync_time(enrolled_to_save) != _strip_sync_time(prev_enrolled_html)
     )
 
-    st.session_state.live_html_data = raw_live_html
-    st.session_state.auto_enrolled = auto_enrolled
-    st.session_state.last_sync_ts = time.time()
-
-    with open("data.html", "w", encoding="utf-8") as f:
+    # Atomic local writes so active UI tabs never read a half-written file
+    with open("data.html.tmp", "w", encoding="utf-8") as f:
         f.write(raw_live_html)
+    os.replace("data.html.tmp", "data.html")
 
-    with open("enrolled.html", "w", encoding="utf-8") as f:
+    with open("enrolled.html.tmp", "w", encoding="utf-8") as f:
         f.write(enrolled_to_save)
+    os.replace("enrolled.html.tmp", "enrolled.html")
 
-    if only_push_if_changed and not data_changed:
-        return False
-
-    if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
-        try:
-            g = Github(st.secrets["GITHUB_TOKEN"])
-            repo = g.get_repo(st.secrets["GITHUB_REPO"])
-            push_to_github(repo, "data.html", raw_live_html, "Bot synced timetable <tbody>")
-            push_to_github(repo, "enrolled.html", enrolled_to_save, "Bot synced enrolled classes <tbody>")
-            st.session_state.sync_notice = ("success", "✅ Synced and pushed to GitHub!")
-        except Exception as github_e:
-            st.session_state.sync_notice = ("warning", f"Saved locally, but GitHub push failed: {github_e}")
-    else:
-        st.session_state.sync_notice = ("success", "✅ Saved locally (GitHub secrets not configured).")
+    ksa_now = (datetime.utcnow() + timedelta(hours=3)).strftime("%I:%M:%S %p")
+    mgr["latest_live_html"] = raw_live_html
+    mgr["latest_enrolled_html"] = enrolled_to_save
+    mgr["latest_auto_enrolled"] = auto_enrolled
+    mgr["last_sync_ts"] = time.time()
+    mgr["last_check_str"] = ksa_now
+    mgr["last_error"] = ""
+    mgr["sync_count"] += 1
 
     if os.path.exists("error_screenshot.png"):
         os.remove("error_screenshot.png")
 
-    return True
+    if only_push_if_changed and not data_changed:
+        mgr["last_status"] = "no seat changes"
+        return ("info", "Checked — no seat changes.")
+
+    if mgr.get("github_token") and mgr.get("github_repo"):
+        try:
+            g = Github(mgr["github_token"])
+            repo = g.get_repo(mgr["github_repo"])
+            push_to_github(repo, "data.html", raw_live_html, "Bot synced timetable <tbody>")
+            push_to_github(repo, "enrolled.html", enrolled_to_save, "Bot synced enrolled classes <tbody>")
+            mgr["last_status"] = "updated & pushed to GitHub"
+            return ("success", "✅ Synced and pushed to GitHub!")
+        except Exception as github_e:
+            mgr["last_status"] = "saved locally (GitHub push failed)"
+            return ("warning", f"Saved locally, but GitHub push failed: {github_e}")
+    else:
+        mgr["last_status"] = "saved locally"
+        return ("success", "✅ Saved locally (GitHub secrets not configured).")
+
+
+def _run_locked_sync(mgr, only_push_if_changed=False):
+    with mgr["lock"]:
+        if not mgr["sso_logged_in"] or not is_driver_alive(mgr.get("driver")):
+            mgr["sso_logged_in"] = False
+            mgr["auto_sync_enabled"] = False
+            mgr["session_expired"] = True
+            raise SSOSessionExpiredError("SSO session expired. Please login again.")
+
+        mgr["is_syncing"] = True
+        try:
+            raw_live_html, raw_enrolled_html, auto_enrolled = _scrape_with_driver(
+                mgr["driver"], mgr["portal_user"]
+            )
+            return _save_and_push_worker_data(
+                mgr,
+                raw_live_html,
+                raw_enrolled_html,
+                auto_enrolled,
+                mgr["portal_user"],
+                only_push_if_changed=only_push_if_changed,
+            )
+        except SSOSessionExpiredError:
+            try:
+                if mgr.get("driver"):
+                    mgr["driver"].quit()
+            except Exception:
+                pass
+            mgr["driver"] = None
+            mgr["sso_logged_in"] = False
+            mgr["auto_sync_enabled"] = False
+            mgr["session_expired"] = True
+            raise
+        finally:
+            mgr["is_syncing"] = False
+
+
+def _ensure_auto_sync_thread_running(mgr):
+    existing = mgr.get("worker_thread")
+    if existing is not None and existing.is_alive():
+        return
+
+    stop_event = threading.Event()
+    mgr["stop_event"] = stop_event
+
+    def _worker_loop():
+        while not stop_event.is_set():
+            if not mgr["sso_logged_in"]:
+                break
+
+            if mgr["auto_sync_enabled"] and (time.time() - mgr["last_sync_ts"] >= 60):
+                try:
+                    _run_locked_sync(mgr, only_push_if_changed=True)
+                except SSOSessionExpiredError:
+                    break
+                except Exception as e:
+                    mgr["last_error"] = str(e)
+                    mgr["last_sync_ts"] = time.time()
+                    mgr["last_check_str"] = (
+                        datetime.utcnow() + timedelta(hours=3)
+                    ).strftime("%I:%M:%S %p")
+
+            # Wake every second so logout/toggle changes take effect immediately
+            stop_event.wait(1.0)
+
+    t = threading.Thread(target=_worker_loop, daemon=True)
+    mgr["worker_thread"] = t
+    t.start()
+
+
+def login_sso_with_captcha(username, password, captcha_val):
+    driver = st.session_state.live_driver
+    if not is_driver_alive(driver):
+        close_portal_session()
+        raise Exception("Browser session expired before login. Please click Login again.")
+
+    try:
+        text_inputs = WebDriverWait(driver, 10).until(
+            EC.presence_of_all_elements_located((By.XPATH, "//input[@type='text' and not(@type='hidden')]"))
+        )
+        user_field = text_inputs[0]
+        captcha_input = text_inputs[-1]
+        pass_field = driver.find_element(By.XPATH, "//input[@type='password']")
+
+        user_field.clear()
+        user_field.send_keys(username)
+        pass_field.clear()
+        pass_field.send_keys(password)
+        captcha_input.clear()
+        captcha_input.send_keys(captcha_val)
+
+        time.sleep(0.5)
+        captcha_input.send_keys(Keys.RETURN)
+
+        try:
+            WebDriverWait(driver, 15).until(EC.url_contains("Dashboard"))
+        except Exception:
+            driver.save_screenshot("error_screenshot.png")
+            raise Exception("Login rejected! Please check your Student ID, Password, or CAPTCHA.")
+
+        mgr = _get_portal_manager()
+        with mgr["lock"]:
+            mgr["driver"] = driver
+            mgr["portal_user"] = username
+            mgr["sso_logged_in"] = True
+            mgr["auto_sync_enabled"] = True
+            mgr["session_expired"] = False
+            mgr["last_error"] = ""
+            mgr["github_token"] = st.secrets["GITHUB_TOKEN"] if "GITHUB_TOKEN" in st.secrets else None
+            mgr["github_repo"] = st.secrets["GITHUB_REPO"] if "GITHUB_REPO" in st.secrets else None
+
+        st.session_state.waiting_for_captcha = False
+        st.session_state.captcha_img_bytes = None
+        st.session_state.auto_sync_toggle = True
+
+    except Exception:
+        close_portal_session()
+        raise
+
+
+@st.fragment(run_every=5)
+def _render_auto_sync_status():
+    mgr = _get_portal_manager()
+
+    if not mgr["sso_logged_in"]:
+        if mgr["session_expired"]:
+            mgr["session_expired"] = False
+            st.session_state.sync_notice = ("warning", "⚠️ SSO session expired. Please login again.")
+            st.rerun(scope="app")
+        return
+
+    # Refresh the entire app (including LAST UPDATE & tables) whenever the background thread completes a sync
+    if mgr["sync_count"] > st.session_state.get("seen_sync_count", 0):
+        st.session_state.seen_sync_count = mgr["sync_count"]
+        if mgr["latest_live_html"]:
+            st.session_state.live_html_data = mgr["latest_live_html"]
+        st.session_state.auto_enrolled = mgr["latest_auto_enrolled"]
+        st.rerun(scope="app")
+
+    if mgr["is_syncing"]:
+        st.markdown(
+            "<p style='color: #f5c542; font-size: 12px; padding-bottom: 10px;'>"
+            "🔄 Auto-syncing from eRegister right now..."
+            "</p>",
+            unsafe_allow_html=True,
+        )
+    elif mgr["auto_sync_enabled"]:
+        secs_left = max(0, int(60 - (time.time() - mgr["last_sync_ts"])))
+        last_chk = mgr["last_check_str"] or "just now"
+        status_note = f" ({mgr['last_status']})" if mgr["last_status"] else ""
+        err_html = (
+            f"<br><span style='color:#ff6b6b;'>⚠️ {mgr['last_error']}</span>"
+            if mgr["last_error"]
+            else ""
+        )
+        st.markdown(
+            f"<p style='color: #a0a0a0; font-size: 12px; padding-bottom: 10px;'>"
+            f"⏱️ Last check: <b>{last_chk}</b> • Next in ~{secs_left}s{status_note}{err_html}"
+            f"</p>",
+            unsafe_allow_html=True,
+        )
 
 
 # ==========================================
