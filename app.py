@@ -2614,3 +2614,174 @@ else:
 
     table_height = 60 + (len(active_sched) * 56)
     components.html(excel_iframe_html, height=table_height, scrolling=True)
+
+
+
+# ==========================================
+# 14. MUSE APP AGENT BRIEF (LIVE CONTEXT BRIDGE)
+# ==========================================
+def build_muse_jadwal_brief(
+    raw_df_in,
+    enrolled_ids_in,
+    subject_rules_in,
+    schedules_in,
+    active_idx,
+    last_updated,
+):
+    def _norm(val):
+        s = re.sub(r"\.0$", "", str(val).strip())
+        return str(int(s)) if s.isdigit() else s
+
+    enrolled_set = {_norm(x) for x in enrolled_ids_in if str(x).strip()}
+
+    lines = [
+        "# JADWAL AGENT BRIEF (FROM DYNAMIC TIMETABLE SOLVER)",
+        f"- **Last Portal Sync (KSA):** {last_updated}",
+        f"- **Total Valid Schedules Found:** {len(schedules_in)}",
+        "",
+        "## 1. CURRENTLY ENROLLED SECTIONS (مسجلة)",
+    ]
+
+    enrolled_by_code = {}
+    if not raw_df_in.empty and enrolled_set:
+        mask = raw_df_in["ID"].apply(_norm).isin(enrolled_set)
+        enrolled_rows = raw_df_in[mask].drop_duplicates(subset=["ID"])
+        for _, r in enrolled_rows.iterrows():
+            code = str(r["CODE"]).strip()
+            sec_id = _norm(r["ID"])
+            enrolled_by_code[code] = {
+                "id": sec_id,
+                "name": str(r["NAME"]).strip(),
+                "teacher": str(r["TEACHER"]).strip(),
+                "venue": str(r["VENUE"]).strip(),
+                "hall": str(r["HALL"]).replace("SHR", "").strip(),
+            }
+            lines.append(
+                f"- `{code}` ({r['NAME']}) | **Shuba:** `{sec_id}` | "
+                f"Teacher: {r['TEACHER']} | Time: {r['VENUE']} | Hall: {r['HALL']}"
+            )
+    if not enrolled_by_code:
+        lines.append("- None detected (or not synced yet).")
+
+    if schedules_in:
+        safe_idx = min(max(0, active_idx), len(schedules_in) - 1)
+        target_sched = schedules_in[safe_idx]
+        target_ids = {_norm(s["id"]) for s in target_sched}
+
+        keep_list, add_list, drop_list = [], [], []
+        for s in target_sched:
+            sid = _norm(s["id"])
+            if sid in enrolled_set:
+                keep_list.append(s)
+            else:
+                add_list.append(s)
+
+        for code, info in enrolled_by_code.items():
+            if info["id"] not in target_ids:
+                drop_list.append((code, info))
+
+        lines.extend([
+            "",
+            f"## 2. TARGET ACTION PLAN (Selected: Schedule #{safe_idx + 1:03d})",
+            "### DROP (حذف) — only if replacement section is OPEN (مفتوحة):",
+        ])
+        if drop_list:
+            for code, info in drop_list:
+                lines.append(
+                    f"- DROP `{code}` ({info['name']}) | **Shuba:** `{info['id']}` | {info['teacher']}"
+                )
+        else:
+            lines.append("- Nothing to drop.")
+
+        lines.append("### ADD (إضافة):")
+        if add_list:
+            for s in add_list:
+                st_label = str(s.get("status", "")).strip()
+                lines.append(
+                    f"- ADD `{s['code']}` ({s['name']}) | **Shuba:** `{_norm(s['id'])}` | "
+                    f"Status: **{st_label}** | Teacher: {s['teacher']} | Time: {s['venue']}"
+                )
+        else:
+            lines.append("- Nothing to add (target schedule is already enrolled).")
+
+        lines.append("### KEEP (already enrolled):")
+        if keep_list:
+            for s in keep_list:
+                lines.append(f"- KEEP `{s['code']}` | **Shuba:** `{_norm(s['id'])}` ({s['teacher']})")
+        else:
+            lines.append("- None.")
+
+        # Backup schedules so Muse has fallbacks if a seat closes mid-action
+        lines.extend(["", "## 3. TOP BACKUP SCHEDULES (SHUBA IDs)"])
+        for i, sched in enumerate(schedules_in[:3], start=1):
+            summary = ", ".join(
+                f"{s['code']}=`{_norm(s['id'])}` ({s['status']})" for s in sched
+            )
+            lines.append(f"- **Schedule #{i:03d}:** {summary}")
+    else:
+        lines.extend([
+            "",
+            "## 2. TARGET ACTION PLAN",
+            "- No full conflict-free schedule currently matches all active filters.",
+        ])
+
+    # Include ranked teacher preferences & bans so Muse knows your rules
+    pref_lines = []
+    for subj_code, rules in subject_rules_in.items():
+        req = rules.get("require", [])
+        ban = rules.get("ban", [])
+        if req or ban:
+            req_str = " > ".join(f"#{i} {t}" for i, t in enumerate(req, start=1)) if req else "Any"
+            ban_str = ", ".join(ban) if ban else "None"
+            pref_lines.append(f"- `{subj_code}` | **Priority:** {req_str} | **Banned:** {ban_str}")
+
+    if pref_lines:
+        lines.extend(["", "## 4. TEACHER PREFERENCES & BANS"] + pref_lines)
+
+    lines.extend([
+        "",
+        "## 5. SAFETY RULES FOR AGENT",
+        "1. Verify the target ADD section (شعبة) is OPEN (مفتوحة) before dropping an enrolled section for the same course.",
+        "2. Pause and ask for explicit user approval before clicking final Save/Confirm or Drop.",
+    ])
+
+    return "\n".join(lines)
+
+
+muse_brief_md = build_muse_jadwal_brief(
+    raw_df,
+    enrolled_ids,
+    subject_rules,
+    schedules,
+    st.session_state.get("sched_idx", 0),
+    updated_str,
+)
+
+# Save locally for quick access
+try:
+    with open("muse_brief.md", "w", encoding="utf-8") as f:
+        f.write(muse_brief_md)
+except Exception:
+    pass
+
+# Sidebar panel: copy brief or push to GitHub on demand (avoids auto-commit spam)
+with st.sidebar.expander("🤖 Muse App Brief", expanded=False):
+    st.markdown(
+        "<p style='color:#a0a0a0; font-size:12px; padding-bottom:10px;'>"
+        "Feed your live schedules, enrolled sections, and teacher rankings into the Muse app."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+    if st.button("🚀 Push Brief to GitHub for Muse", use_container_width=True):
+        if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
+            try:
+                g = Github(st.secrets["GITHUB_TOKEN"])
+                repo = g.get_repo(st.secrets["GITHUB_REPO"])
+                push_to_github(repo, "muse_brief.md", muse_brief_md, "Updated Muse agent jadwal brief")
+                st.success("✅ Pushed `muse_brief.md` to GitHub!")
+            except Exception as e:
+                st.error(f"Push failed: {e}")
+        else:
+            st.warning("GitHub secrets not configured.")
+
+    st.code(muse_brief_md, language="markdown")
