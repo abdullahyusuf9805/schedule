@@ -2489,74 +2489,114 @@ else:
 
     html_grid += "</table>"
     st.markdown(html_grid, unsafe_allow_html=True)
-    
 
 # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
     st.subheader("B. Excel View")
 
+    enrolled_id_set = {
+        str(int(x.strip())) if str(x).strip().isdigit() else str(x).strip()
+        for x in enrolled_ids
+        if str(x).strip()
+    }
+
     excel_rows_html = ""
     for s in active_sched:
-        status_val = str(s.get('status', 'مفتوحة')).strip()
-        teacher_val = s.get('teacher', '')
-        venue_val = s.get('venue', '')
-        hall_val = str(s.get('hall', '')).replace('ش', '').replace('SHR', '').strip()
-        id_val = s.get('id', '')
-        name_val = s.get('name', '')
-        code_val = s.get('code', '')
+        status_val = str(s.get("status", "مفتوحة")).strip()
+        teacher_val = s.get("teacher", "")
+        venue_val = s.get("venue", "")
+        hall_val = str(s.get("hall", "")).replace("ش", "").replace("SHR", "").strip()
+        id_raw = str(s.get("id", "")).strip()
+        id_norm = str(int(id_raw)) if id_raw.isdigit() else id_raw
+        name_val = s.get("name", "")
+        code_val = s.get("code", "")
 
-        is_enrolled_status = ("مسجل" in status_val)
+        is_enrolled_status = ("مسجل" in status_val) or (id_norm in enrolled_id_set)
 
         if is_enrolled_status:
             status_td = (
                 '<td class="iu-enrolled-box" '
-                'style="background-color: #1b4728; color: #88f57a; font-weight: 700; border: 1px solid #333333;">'
-                'مسجلة</td>'
+                'style="background-color: #163b22; color: #82f274; font-weight: 700;">'
+                '<b>مسجلة</b></td>'
             )
         else:
             status_td = (
-                f'<td class="iu-cell" '
-                f'style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">'
+                f'<td class="iu-cell" style="background-color: #000000; color: #ffffff;">'
                 f'{status_val}</td>'
             )
 
         excel_rows_html += (
             "<tr>"
             f"{status_td}"
-            f'<td class="iu-cell" style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{teacher_val}</td>'
-            f'<td class="iu-cell" style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{venue_val}</td>'
-            f'<td class="iu-cell" style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{hall_val}</td>'
-            f'<td class="iu-cell" style="background-color: #000000; color: #ffffff; border: 1px solid #333333;">{id_val}</td>'
-            f'<td class="iu-subj" style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{name_val}</td>'
-            f'<td class="iu-subj" style="background-color: #212121; color: #ffffff; border: 1px solid #333333;">{code_val}</td>'
+            f'<td class="iu-cell">{teacher_val}</td>'
+            f'<td class="iu-cell">{venue_val}</td>'
+            f'<td class="iu-cell">{hall_val}</td>'
+            f'<td class="iu-cell">{id_raw}</td>'
+            f'<td class="iu-subj">{name_val}</td>'
+            f'<td class="iu-subj">{code_val}</td>'
             "</tr>"
         )
 
-    excel_table_html = (
-        "<style>"
-        "#iu-excel-view { width: 100% !important; border-collapse: collapse !important; font-family: 'Tajawal', sans-serif !important; font-size: 14px !important; background-color: #000000 !important; color: #ffffff !important; border: 1px solid #333333 !important; }"
-        "#iu-excel-view th, #iu-excel-view td { border: 1px solid #333333 !important; padding: 12px 10px !important; text-align: center !important; vertical-align: middle !important; border-radius: 0px !important; }"
-        "#iu-excel-view th { background-color: #212121 !important; color: #ffffff !important; }"
-        "#iu-excel-view td.iu-cell { background-color: #000000 !important; color: #ffffff !important; }"
-        "#iu-excel-view td.iu-subj { background-color: #212121 !important; color: #ffffff !important; }"
-        "#iu-excel-view td.iu-enrolled-box { background-color: #1b4728 !important; color: #88f57a !important; font-weight: 700 !important; }"
-        "</style>"
-        '<div style="width: 100%; overflow-x: auto; margin-bottom: 20px;">'
-        '<table id="iu-excel-view" dir="ltr">'
-        "<thead><tr>"
-        "<th>الحالة</th>"
-        "<th>المحاضر</th>"
-        "<th>الوقت</th>"
-        "<th>رقم القاعة</th>"
-        "<th>رقم الشعبة</th>"
-        "<th>المقرر</th>"
-        "<th>رمز المقرر</th>"
-        "</tr></thead>"
-        f"<tbody>{excel_rows_html}</tbody>"
-        "</table>"
-        "</div>"
-    )
+    excel_table_html = f"""
+    <style>
+        #iu-excel-view {{
+            width: 100%;
+            border-collapse: collapse;
+            font-family: 'Tajawal', sans-serif;
+            font-size: 14px;
+            background-color: #000000;
+            color: #ffffff;
+            border: 1px solid #333333;
+        }}
+        #iu-excel-view th, #iu-excel-view td {{
+            border: 1px solid #333333;
+            padding: 12px 10px;
+            text-align: center;
+            vertical-align: middle;
+        }}
+        #iu-excel-view th {{
+            background-color: #212121;
+            color: #ffffff;
+            font-weight: 700;
+        }}
+        #iu-excel-view td.iu-cell {{
+            background-color: #000000;
+            color: #ffffff;
+        }}
+        #iu-excel-view td.iu-subj {{
+            background-color: #212121;
+            color: #ffffff;
+        }}
+        #iu-excel-view td.iu-enrolled-box {{
+            background-color: #163b22 !important;
+            color: #82f274 !important;
+            font-weight: 700 !important;
+        }}
+    </style>
+    <div style="width: 100%; overflow-x: auto; margin-bottom: 20px;">
+        <table id="iu-excel-view" dir="ltr">
+            <thead>
+                <tr>
+                    <th>الحالة</th>
+                    <th>المحاضر</th>
+                    <th>الوقت</th>
+                    <th>رقم القاعة</th>
+                    <th>رقم الشعبة</th>
+                    <th>المقرر</th>
+                    <th>رمز المقرر</th>
+                </tr>
+            </thead>
+            <tbody>
+                {excel_rows_html}
+            </tbody>
+        </table>
+    </div>
+    """
 
-    st.markdown(excel_table_html, unsafe_allow_html=True)
+    if hasattr(st, "html"):
+        st.html(excel_table_html)
+    else:
+        st.markdown(excel_table_html, unsafe_allow_html=True)
+
 # =============================================================================================================================
 # =============================================================================================================================
 # =============================================================================================================================
