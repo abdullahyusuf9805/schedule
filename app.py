@@ -200,6 +200,11 @@ if "captcha_img_bytes" not in st.session_state:
     st.session_state.captcha_img_bytes = None
 if "sync_notice" not in st.session_state:
     st.session_state.sync_notice = None
+if "auto_sync_enabled" not in st.session_state:
+    st.session_state.auto_sync_enabled = False
+if "last_auto_check" not in st.session_state:
+    st.session_state.last_auto_check = ""
+
 
 # ==========================================
 # 3. GET SYNC TIME FOR UI
@@ -497,6 +502,7 @@ def close_portal_session():
     st.session_state.sso_logged_in = False
     st.session_state.waiting_for_captcha = False
     st.session_state.captcha_img_bytes = None
+    st.session_state.auto_sync_enabled = False
 
 
 def init_browser_and_get_captcha():
@@ -574,7 +580,7 @@ def login_sso_with_captcha(username, password, captcha_val):
             driver.save_screenshot("error_screenshot.png")
             raise Exception("Login rejected! Please check your Student ID, Password, or CAPTCHA.")
 
-        # Keep browser alive on sso.iu.edu.sa for fast 1-click re-syncs
+        # Keep browser alive on sso.iu.edu.sa for fast 1-click & auto re-syncs
         st.session_state.portal_user = username
         st.session_state.sso_logged_in = True
         st.session_state.waiting_for_captcha = False
@@ -677,7 +683,7 @@ def scrape_eregister_from_active_sso(username):
         )
         driver.execute_script("arguments[0].click();", course_plan_menu)
 
-        # Wait directly for the course table's :section inputs instead of a blind 5s sleep
+        # Wait directly for the course table's :section inputs
         try:
             WebDriverWait(driver, 15).until(
                 EC.presence_of_element_located((By.CSS_SELECTOR, "input[id$=':section']"))
@@ -723,7 +729,7 @@ def scrape_eregister_from_active_sso(username):
         return final_html, raw_enrolled_html, enrolled_str
 
     finally:
-        # Park Chromium back on sso.iu.edu.sa so it stays logged in and ready for the next 1-click sync
+        # Park Chromium back on sso.iu.edu.sa so it stays logged in and ready for the next sync
         if st.session_state.get("sso_logged_in") and is_driver_alive(st.session_state.get("live_driver")):
             try:
                 st.session_state.live_driver.get("https://sso.iu.edu.sa")
@@ -824,20 +830,46 @@ def push_to_github(repo, file_path, content, commit_message):
         repo.create_file(file_path, commit_message, content)
 
 
-def save_and_push_scraped_data(raw_live_html, raw_enrolled_html, auto_enrolled, student_id):
+def _strip_sync_time(html_str):
+    return re.sub(r"<!--\s*SYNC_TIME:.*?-->\s*", "", html_str or "").strip()
+
+
+def save_and_push_scraped_data(
+    raw_live_html, raw_enrolled_html, auto_enrolled, student_id, only_push_if_changed=False
+):
     # Guard: prevent overwriting data.html if no valid courses were scraped
     if parse_html_to_dataframe(raw_live_html).empty:
         raise Exception("Scraped table had no valid courses. Existing data.html was not overwritten.")
 
+    prev_live_html = st.session_state.get("live_html_data") or ""
+    if not prev_live_html and os.path.exists("data.html"):
+        with open("data.html", "r", encoding="utf-8") as f:
+            prev_live_html = f.read()
+
+    prev_enrolled_html = ""
+    if os.path.exists("enrolled.html"):
+        with open("enrolled.html", "r", encoding="utf-8") as f:
+            prev_enrolled_html = f.read()
+
+    enrolled_to_save = f"<!-- STUDENT_ID: {student_id} -->\n{raw_enrolled_html}"
+
+    data_changed = (
+        _strip_sync_time(raw_live_html) != _strip_sync_time(prev_live_html)
+        or _strip_sync_time(enrolled_to_save) != _strip_sync_time(prev_enrolled_html)
+    )
+
     st.session_state.live_html_data = raw_live_html
     st.session_state.auto_enrolled = auto_enrolled
+    st.session_state.last_sync_ts = time.time()
 
     with open("data.html", "w", encoding="utf-8") as f:
         f.write(raw_live_html)
 
-    enrolled_to_save = f"<!-- STUDENT_ID: {student_id} -->\n{raw_enrolled_html}"
     with open("enrolled.html", "w", encoding="utf-8") as f:
         f.write(enrolled_to_save)
+
+    if only_push_if_changed and not data_changed:
+        return False
 
     if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
         try:
@@ -845,14 +877,17 @@ def save_and_push_scraped_data(raw_live_html, raw_enrolled_html, auto_enrolled, 
             repo = g.get_repo(st.secrets["GITHUB_REPO"])
             push_to_github(repo, "data.html", raw_live_html, "Bot synced timetable <tbody>")
             push_to_github(repo, "enrolled.html", enrolled_to_save, "Bot synced enrolled classes <tbody>")
-            st.session_state.sync_notice = ("success", "✅ Synced Sucessfully")
+            st.session_state.sync_notice = ("success", "✅ Synced and pushed to GitHub!")
         except Exception as github_e:
-            st.session_state.sync_notice = ("warning", f"Saved Sucessfully: {github_e}")
+            st.session_state.sync_notice = ("warning", f"Saved locally, but GitHub push failed: {github_e}")
     else:
-        st.session_state.sync_notice = ("success", "Saved Successfully!")
+        st.session_state.sync_notice = ("success", "✅ Saved locally (GitHub secrets not configured).")
 
     if os.path.exists("error_screenshot.png"):
         os.remove("error_screenshot.png")
+
+    return True
+
 
 # ==========================================
 # 5. SIDEBAR - FETCH PORTAL DATA (CONTAINER)
@@ -863,6 +898,12 @@ if "portal_user" not in st.session_state:
     st.session_state.portal_user = ""
 if "sync_notice" not in st.session_state:
     st.session_state.sync_notice = None
+if "auto_sync_enabled" not in st.session_state:
+    st.session_state.auto_sync_enabled = False
+if "last_auto_check" not in st.session_state:
+    st.session_state.last_auto_check = ""
+if "last_sync_ts" not in st.session_state:
+    st.session_state.last_sync_ts = 0.0
 
 with st.sidebar.container(border=True):
     st.markdown("### 🌐 Sync Data From Portal")
@@ -882,17 +923,77 @@ with st.sidebar.container(border=True):
     if st.session_state.sso_logged_in and not is_driver_alive(st.session_state.live_driver):
         close_portal_session()
 
-    # --- PHASE 3: SSO Parked & Active (1-Click Fast Sync) ---
+    # --- PHASE 3: SSO Parked & Active (1-Click + Auto Sync) ---
     if st.session_state.sso_logged_in:
         st.markdown(
             f"<p style='color: #75d466; font-size: 13px; padding-bottom: 14px;'>"
-            f" "
+            f"🟢 SSO Connected ({st.session_state.portal_user}) — Ready for 1-click sync"
             f"</p>",
             unsafe_allow_html=True,
         )
 
-        if st.button("Sync Now", type="primary", use_container_width=True):
-            with st.spinner("Syncing Now"):
+        auto_sync_on = st.toggle(
+            "⏱️ Auto-Sync every 1 min",
+            key="auto_sync_enabled",
+        )
+
+        if auto_sync_on:
+            @st.fragment(run_every=60)
+            def _auto_sync_poller():
+                if not st.session_state.get("sso_logged_in") or not st.session_state.get("auto_sync_enabled"):
+                    return
+
+                # Skip redundant immediate scrape right after a fresh sync/rerun
+                elapsed = time.time() - st.session_state.get("last_sync_ts", 0.0)
+                if elapsed < 50:
+                    last_chk = st.session_state.get("last_auto_check") or "just now"
+                    st.markdown(
+                        f"<p style='color: #a0a0a0; font-size: 12px; padding-bottom: 10px;'>"
+                        f"⏱️ Auto-sync active (last sync: {last_chk})"
+                        f"</p>",
+                        unsafe_allow_html=True,
+                    )
+                    return
+
+                ksa_now = (datetime.utcnow() + timedelta(hours=3)).strftime("%I:%M:%S %p")
+                try:
+                    raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(
+                        st.session_state.portal_user
+                    )
+                    changed = save_and_push_scraped_data(
+                        raw_live_html,
+                        raw_enrolled_html,
+                        auto_enrolled,
+                        st.session_state.portal_user,
+                        only_push_if_changed=True,
+                    )
+                    st.session_state.last_auto_check = ksa_now
+
+                    if changed:
+                        st.rerun(scope="app")
+                    else:
+                        st.markdown(
+                            f"<p style='color: #a0a0a0; font-size: 12px; padding-bottom: 10px;'>"
+                            f"🔄 Checked at {ksa_now} — no changes"
+                            f"</p>",
+                            unsafe_allow_html=True,
+                        )
+                except SSOSessionExpiredError as exp_e:
+                    st.session_state.auto_sync_enabled = False
+                    st.session_state.sync_notice = ("warning", f"⚠️ {exp_e}")
+                    st.rerun(scope="app")
+                except Exception as e:
+                    st.markdown(
+                        f"<p style='color: #ff6b6b; font-size: 12px; padding-bottom: 10px;'>"
+                        f"⚠️ Check failed at {ksa_now}: {e}"
+                        f"</p>",
+                        unsafe_allow_html=True,
+                    )
+
+            _auto_sync_poller()
+
+        if st.button("⚡ Sync Now (1-Click)", type="primary", use_container_width=True):
+            with st.spinner("Quick syncing from eRegister..."):
                 try:
                     raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(
                         st.session_state.portal_user
@@ -903,6 +1004,9 @@ with st.sidebar.container(border=True):
                         auto_enrolled,
                         st.session_state.portal_user,
                     )
+                    st.session_state.last_auto_check = (
+                        datetime.utcnow() + timedelta(hours=3)
+                    ).strftime("%I:%M:%S %p")
                     st.rerun()
                 except SSOSessionExpiredError as exp_e:
                     st.session_state.sync_notice = ("warning", f"⚠️ {exp_e}")
@@ -910,7 +1014,7 @@ with st.sidebar.container(border=True):
                 except Exception as e:
                     st.error(f"Quick sync failed: {e}")
 
-        if st.button("Close Browser", use_container_width=True):
+        if st.button("Logout / Close Browser", use_container_width=True):
             close_portal_session()
             st.rerun()
 
@@ -980,7 +1084,7 @@ with st.sidebar.container(border=True):
             elif not user_captcha or len(user_captcha) != 5:
                 st.error("Please enter exactly 5 digits for the CAPTCHA.")
             else:
-                with st.spinner("Fetching Data From Portal"):
+                with st.spinner("Logging into SSO & Fetching Data..."):
                     try:
                         login_sso_with_captcha(portal_user, portal_pass, user_captcha)
                         raw_live_html, raw_enrolled_html, auto_enrolled = scrape_eregister_from_active_sso(portal_user)
@@ -990,6 +1094,9 @@ with st.sidebar.container(border=True):
                             auto_enrolled,
                             portal_user,
                         )
+                        st.session_state.last_auto_check = (
+                            datetime.utcnow() + timedelta(hours=3)
+                        ).strftime("%I:%M:%S %p")
                         st.rerun()
                     except SSOSessionExpiredError as exp_e:
                         st.error(f"Session expired: {exp_e}")
@@ -999,6 +1106,7 @@ with st.sidebar.container(border=True):
                         if not st.session_state.sso_logged_in:
                             close_portal_session()
                         st.stop()
+
 
 # ==========================================
 # 6. READ SCRAPED DATA (CRITICAL)
