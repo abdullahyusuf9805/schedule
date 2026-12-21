@@ -2611,6 +2611,7 @@ else:
     st.markdown(html_grid, unsafe_allow_html=True)
 
     # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
+    # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
     st.subheader("B. Excel View")
 
     def _norm_id(val):
@@ -2655,9 +2656,13 @@ else:
         code_val = s.get("code", "")
 
         if status_val == "مضافة":
-            status_cell = '<td class="muzafaa-cell">مضافة</td>'
+            status_cell = '<td class="status-muzafaa">مضافة</td>'
         elif ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set):
-            status_cell = '<td class="enrolled-cell">مسجلة</td>'
+            status_cell = '<td class="status-enrolled">مسجلة</td>'
+        elif "مغلق" in status_val:
+            status_cell = f'<td class="status-closed">{status_val}</td>'
+        elif "مفتوح" in status_val:
+            status_cell = f'<td class="status-open">{status_val}</td>'
         else:
             status_cell = f'<td class="normal-cell">{status_val}</td>'
 
@@ -2718,17 +2723,21 @@ else:
                 background-color: #212121;
                 color: #ffffff;
             }}
-            td.enrolled-cell {{
-                background-color: #1a2218;
-                color: #82f274;
-                font-weight: 700;
-                box-shadow: inset 0 0 0 2px #75d466;
+            td.status-open {{
+                background-color: #000000;
+                color: #ff9f43;
             }}
-            td.muzafaa-cell {{
-                background-color: #132a3a;
-                color: #66c8ff;
-                font-weight: 700;
-                box-shadow: inset 0 0 0 2px #4da6ff;
+            td.status-closed {{
+                background-color: #000000;
+                color: #ff5252;
+            }}
+            td.status-enrolled {{
+                background-color: #000000;
+                color: #75d466;
+            }}
+            td.status-muzafaa {{
+                background-color: #000000;
+                color: #ffffff;
             }}
         </style>
     </head>
