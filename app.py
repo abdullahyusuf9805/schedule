@@ -1239,36 +1239,112 @@ elif os.path.exists("data.html"):
 # Safety kill switch
 if raw_df is None or raw_df.empty:
     if st.session_state.waiting_for_captcha:
-        pass # Let the user fill out the form
+        pass  # Let the user fill out the form
     else:
         st.error("⚠️ No schedule data found. Please login to fetch fresh data.")
         if os.path.exists("error_screenshot.png"):
             st.image("error_screenshot.png", caption="Bot's view during the last failed attempt:")
     st.stop()
 
-# Override STATUS to "مسجلة" for enrolled sections (applies to Excel export + B. Excel View)
-enrolled_ids_str = st.session_state.get("auto_enrolled", "")
-enrolled_ids = [
-    str(int(s.strip())) if s.strip().isdigit() else s.strip()
-    for s in enrolled_ids_str.split(",")
-    if s.strip()
-]
 
-if not enrolled_ids and os.path.exists("enrolled.html"):
+def _norm_sec_id(val):
+    s = re.sub(r"\.0$", "", str(val).strip())
+    return str(int(s)) if s.isdigit() else s
+
+
+def parse_enrolled_rows(enrolled_html):
+    soup_enc = BeautifulSoup(enrolled_html, "html.parser")
+    rows_out = []
+    for tr in soup_enc.find_all("tr", class_=lambda c: c in ["ROW1", "ROW2"]):
+        cols = tr.find_all("td", recursive=False)
+        if len(cols) < 4:
+            continue
+
+        shuba = cols[3].text.strip()
+        if not shuba.isdigit():
+            continue
+
+        code = cols[0].text.strip()
+        name = cols[1].text.strip()
+
+        instructor_input = tr.find("input", id=lambda x: x and x.endswith(":instructor"))
+        section_input = tr.find("input", id=lambda x: x and x.endswith(":section"))
+
+        raw_instructor = instructor_input["value"].strip() if instructor_input else ""
+        raw_section = section_input["value"].strip() if section_input else ""
+        teacher = "TBD" if (not raw_instructor or "لم يحدد" in raw_instructor) else raw_instructor
+
+        venue_list = []
+        hall = ""
+        if "@t" in raw_section and "@r" in raw_section:
+            for session in raw_section.split("@n"):
+                session = session.strip()
+                if not session:
+                    continue
+                parts = session.split("@t")
+                days = parts[0].strip().split()
+                time_and_room = parts[1].split("@r")
+                time_str = time_and_room[0].strip()
+                room = time_and_room[1].strip()
+
+                start_time = time_str.split("-")[0].strip()
+                try:
+                    raw_hour = int(start_time.split(":")[0].strip())
+                    if "م" in start_time and raw_hour != 12:
+                        raw_hour += 12
+                    elif "ص" in start_time and raw_hour == 12:
+                        raw_hour = 0
+                    hour = f"{raw_hour:02d}"
+                except ValueError:
+                    hour = time_str.split(":")[0].strip()
+
+                for day in days:
+                    venue_list.append(f"{day}- {hour}")
+                if not hall:
+                    hall = f"SHR {room}"
+
+        venue_list.sort()
+        rows_out.append({
+            "CODE": code,
+            "NAME": name,
+            "ID": int(shuba),
+            "HALL": hall,
+            "VENUE": ", ".join(venue_list),
+            "TEACHER": teacher,
+            "STATUS": "مضافة",
+        })
+    return rows_out
+
+
+# Mark sections in both matrooha & enrolled as "مسجلة", and enrolled-only sections as "مضافة"
+enrolled_html_source = mgr.get("latest_enrolled_html") or ""
+if not enrolled_html_source and os.path.exists("enrolled.html"):
     with open("enrolled.html", "r", encoding="utf-8") as f:
-        soup_enc = BeautifulSoup(f.read(), "html.parser")
-        for tr in soup_enc.find_all("tr", class_=lambda c: c in ["ROW1", "ROW2"]):
-            cols = tr.find_all("td", recursive=False)
-            if len(cols) >= 4:
-                sh = cols[3].text.strip()
-                if sh.isdigit():
-                    enrolled_ids.append(str(int(sh)))
+        enrolled_html_source = f.read()
+
+enrolled_parsed = parse_enrolled_rows(enrolled_html_source) if enrolled_html_source else []
+
+enrolled_ids = [_norm_sec_id(r["ID"]) for r in enrolled_parsed]
+if not enrolled_ids:
+    enrolled_ids = [
+        _norm_sec_id(s)
+        for s in st.session_state.get("auto_enrolled", "").split(",")
+        if s.strip()
+    ]
 
 if "STATUS" in raw_df.columns and enrolled_ids:
-    raw_df.loc[
-        raw_df["ID"].astype(str).str.strip().isin(enrolled_ids), "STATUS"
-    ] = "✅"
+    raw_norm_ids = raw_df["ID"].apply(_norm_sec_id)
 
+    # 1. Present in BOTH matrooha & enrolled -> "مسجلة"
+    raw_df.loc[raw_norm_ids.isin(enrolled_ids), "STATUS"] = "مسجلة"
+
+    # 2. Present ONLY in enrolled -> append as "مضافة"
+    existing_id_set = set(raw_norm_ids)
+    muzafaa_rows = [
+        r for r in enrolled_parsed if _norm_sec_id(r["ID"]) not in existing_id_set
+    ]
+    if muzafaa_rows:
+        raw_df = pd.concat([raw_df, pd.DataFrame(muzafaa_rows)], ignore_index=True)
 
 # ==========================================
 # 7. SIDEBAR - EXPORT DATA (CONTAINER)
@@ -1728,6 +1804,8 @@ excepted_slots = parse_day_hour_slots(global_exception_str)
 
 
 def is_valid_time(row):
+    if str(row.get("STATUS", "")).strip() == "مضافة":
+        return True
     day = int(row["day"])
     start = int(row["start_time"])
     if (day, start) in excepted_slots:
@@ -1745,31 +1823,26 @@ is_valid_mask = parsed_df.apply(is_valid_time, axis=1)
 invalid_ids = parsed_df.loc[~is_valid_mask, "ID"].unique()
 valid_blocks_df = parsed_df[~parsed_df["ID"].isin(invalid_ids)].copy()
 
-
 # ==========================================
 # 9B. ENROLLMENT & AVAILABILITY OVERRIDES
 # ==========================================
 with st.sidebar.expander("⚙️ Filter By Availability", expanded=st.session_state["exp_avail"]):
-    enrolled_ids_str = st.session_state.get("auto_enrolled", "")
-    enrolled_ids = [s.strip() for s in enrolled_ids_str.split(",") if s.strip()]
-
-    if not enrolled_ids and os.path.exists("enrolled.html"):
-        with open("enrolled.html", "r", encoding="utf-8") as f:
-            soup_enc = BeautifulSoup(f.read(), "html.parser")
-            for tr in soup_enc.find_all("tr", class_=lambda c: c in ["ROW1", "ROW2"]):
-                cols = tr.find_all("td", recursive=False)
-                if len(cols) >= 4:
-                    sh = cols[3].text.strip()
-                    if sh.isdigit():
-                        enrolled_ids.append(sh)
-
     if "STATUS" in raw_df.columns:
         show_opened = st.checkbox("Opened", key="avail_opened")
         show_enrolled = st.checkbox("Enrolled", key="avail_enrolled")
         show_closed = st.checkbox("Closed", key="avail_closed")
 
-        closed_mask = valid_blocks_df["STATUS"].astype(str).str.contains("مغلقة", na=False)
-        is_enrolled_mask = valid_blocks_df["ID"].astype(str).isin(enrolled_ids) if enrolled_ids else pd.Series(False, index=valid_blocks_df.index)
+        status_series = valid_blocks_df["STATUS"].astype(str).str.strip()
+        closed_mask = status_series.str.contains("مغلقة", na=False)
+        is_muzafaa_mask = status_series == "مضافة"
+        is_enrolled_mask = (
+            status_series.isin(["مسجلة", "مضافة"])
+            | (
+                valid_blocks_df["ID"].apply(_norm_sec_id).isin(enrolled_ids)
+                if enrolled_ids
+                else pd.Series(False, index=valid_blocks_df.index)
+            )
+        )
 
         allowed_masks = []
         if show_opened:
@@ -1783,10 +1856,10 @@ with st.sidebar.expander("⚙️ Filter By Availability", expanded=st.session_st
             final_mask = allowed_masks[0]
             for m in allowed_masks[1:]:
                 final_mask = final_mask | m
-            valid_blocks_df = valid_blocks_df[final_mask]
+            # Always keep "مضافة" sections so their occupied hours stay locked in the solver
+            valid_blocks_df = valid_blocks_df[final_mask | is_muzafaa_mask]
         else:
             valid_blocks_df = valid_blocks_df.iloc[0:0]
-
 
 # ==========================================
 # 10. GLOBAL HALL & SHUBA RULES (REQUIRE / BAN)
@@ -1831,13 +1904,16 @@ with st.sidebar.expander("⚙️ Filter By Hall & IDs", expanded=st.session_stat
         "Require Shubas (IDs)", options=remaining_shubas, key="global_req_shubas"
     )
 
+is_muzafaa_row = valid_blocks_df["STATUS"].astype(str).str.strip() == "مضافة"
+
 if banned_halls:
     valid_blocks_df = valid_blocks_df[
-        ~valid_blocks_df["HALL"].astype(str).isin(banned_halls)
+        ~valid_blocks_df["HALL"].astype(str).isin(banned_halls) | is_muzafaa_row
     ]
 if required_halls:
+    is_muzafaa_row = valid_blocks_df["STATUS"].astype(str).str.strip() == "مضافة"
     valid_blocks_df = valid_blocks_df[
-        valid_blocks_df["HALL"].astype(str).isin(required_halls)
+        valid_blocks_df["HALL"].astype(str).isin(required_halls) | is_muzafaa_row
     ]
 
 if banned_shubas:
@@ -2137,11 +2213,7 @@ for code, group in valid_blocks_df.groupby("CODE", sort=False):
     sections_by_subject[code_str] = subj_sections
 
 target_subjects = list(sections_by_subject.keys())
-total_required_subjects = len(all_subjects)
-
-if len(target_subjects) < total_required_subjects:
-    st.error("No Valid Schedule Found.")
-    st.stop()
+total_required_subjects = len(parsed_df["CODE"].dropna().astype(str).unique())
 
 
 @st.cache_data
@@ -2210,13 +2282,6 @@ def generate_schedules(subjects_dict, targets):
     return []
 
 
-schedules = (
-    generate_schedules(sections_by_subject, target_subjects)
-    if target_subjects
-    else []
-)
-
-
 def calculate_schedule_score(schedule):
     day_slots = {}
     for sec in schedule:
@@ -2239,7 +2304,18 @@ def calculate_schedule_score(schedule):
     return (total_rank_penalty, max_rank_penalty, total_gaps)
 
 
-schedules = sorted(schedules, key=calculate_schedule_score)
+# Do not st.stop() on 0 schedules so Section 14 (Muse App Brief) remains accessible
+if len(target_subjects) < total_required_subjects:
+    schedules = []
+else:
+    schedules = (
+        generate_schedules(sections_by_subject, target_subjects)
+        if target_subjects
+        else []
+    )
+    schedules = sorted(schedules, key=calculate_schedule_score)
+
+
 
 # ==========================================
 # 13. IMAGE GENERATOR & UI RENDERING
@@ -2507,8 +2583,26 @@ else:
             if str(raw_id).strip():
                 enrolled_id_set.add(_norm_id(raw_id))
 
+    # Include any "مضافة" rows from raw_df even if they had no time blocks in enrolled.html
+    display_rows = list(active_sched)
+    shown_ids = {_norm_id(s.get("id", "")) for s in display_rows}
+    if "STATUS" in raw_df.columns:
+        for _, r in raw_df[raw_df["STATUS"].astype(str).str.strip() == "مضافة"].iterrows():
+            rid = _norm_id(r["ID"])
+            if rid not in shown_ids:
+                display_rows.append({
+                    "code": str(r["CODE"]),
+                    "name": str(r["NAME"]),
+                    "id": r["ID"],
+                    "hall": str(r.get("HALL", "")),
+                    "venue": str(r.get("VENUE", "")),
+                    "teacher": str(r.get("TEACHER", "")),
+                    "status": "مضافة",
+                })
+                shown_ids.add(rid)
+
     excel_rows_html = ""
-    for s in active_sched:
+    for s in display_rows:
         status_val = str(s.get("status", "مفتوحة")).strip()
         teacher_val = s.get("teacher", "")
         venue_val = s.get("venue", "")
@@ -2517,9 +2611,9 @@ else:
         name_val = s.get("name", "")
         code_val = s.get("code", "")
 
-        is_enrolled_status = ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set)
-
-        if is_enrolled_status:
+        if status_val == "مضافة":
+            status_cell = '<td class="muzafaa-cell">مضافة</td>'
+        elif ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set):
             status_cell = '<td class="enrolled-cell">مسجلة</td>'
         else:
             status_cell = f'<td class="normal-cell">{status_val}</td>'
@@ -2587,6 +2681,12 @@ else:
                 font-weight: 700;
                 box-shadow: inset 0 0 0 2px #75d466;
             }}
+            td.muzafaa-cell {{
+                background-color: #132a3a;
+                color: #66c8ff;
+                font-weight: 700;
+                box-shadow: inset 0 0 0 2px #4da6ff;
+            }}
         </style>
     </head>
     <body>
@@ -2612,9 +2712,8 @@ else:
     </html>
     """
 
-    table_height = 60 + (len(active_sched) * 56)
+    table_height = 60 + (len(display_rows) * 56)
     components.html(excel_iframe_html, height=table_height, scrolling=True)
-
 
 
 # ==========================================
