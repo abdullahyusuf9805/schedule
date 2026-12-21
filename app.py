@@ -1381,4 +1381,1561 @@ with st.sidebar.container(border=True):
 
         raw_excel_buffer = io.BytesIO()
         with pd.ExcelWriter(raw_excel_buffer, engine='openpyxl') as writer:
-            raw_df.to_excel(writer, index=False, sheet_name="
+            raw_df.to_excel(writer, index=False, sheet_name="Scraped_Data")
+
+        st.download_button(
+            label="Download All Scraped Data (Excel)",
+            data=raw_excel_buffer.getvalue(),
+            file_name=excel_filename,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+    except ModuleNotFoundError:
+        st.error("Can't Export Raw Data!")
+
+
+# ==========================================
+# 8. PARSE VALID SCHEDULE BLOCKS
+# ==========================================
+@st.cache_data
+def parse_schedule_blocks(df_input):
+    parsed_rows = []
+    for index, row in df_input.iterrows():
+        venue_str = str(row["VENUE"]).strip()
+        if venue_str == "nan" or not venue_str:
+            continue
+
+        blocks = [b.strip() for b in venue_str.split(",")]
+        for block in blocks:
+            if "-" in block:
+                parts = block.split("-")
+                try:
+                    day = int(parts[0].strip())
+                    start_time = int(parts[1].strip())
+                    new_row = row.copy()
+                    new_row["day"] = day
+                    new_row["start_time"] = start_time
+                    new_row["end_time"] = start_time + 1
+                    parsed_rows.append(new_row)
+                except ValueError:
+                    continue
+    return pd.DataFrame(parsed_rows)
+
+
+parsed_df = parse_schedule_blocks(raw_df)
+
+if parsed_df.empty:
+    st.error("⚠️ The scraped data contains no valid schedule blocks. The university portal might be empty.")
+    st.stop()
+
+
+# =========================================================================================================================
+# =========================================================================================================================
+# ===============================================Filters===================================================================
+# =========================================================================================================================
+# =========================================================================================================================
+# ==========================================
+# 9. PURE NATIVE STREAMLIT FILTERS (Auto-Saved Across Devices via filters.json + GitHub)
+# ==========================================
+import json
+import threading
+
+FILTERS_FILE = "filters.json"
+
+for exp_key in ["exp_day", "exp_avail", "exp_halls", "exp_teachers"]:
+    if exp_key not in st.session_state:
+        st.session_state[exp_key] = False
+
+
+@st.cache_resource
+def _get_filter_sync_manager():
+    return {
+        "lock": threading.Lock(),
+        "push_lock": threading.Lock(),
+        "timer": None,
+        "last_json": None,
+        "boot_loaded": False,
+    }
+
+
+def _load_persisted_filters():
+    sync_mgr = _get_filter_sync_manager()
+
+    # On cold server start, pull the latest filters.json from GitHub if configured
+    if not sync_mgr["boot_loaded"]:
+        with sync_mgr["lock"]:
+            if not sync_mgr["boot_loaded"]:
+                if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
+                    try:
+                        g = Github(st.secrets["GITHUB_TOKEN"])
+                        repo = g.get_repo(st.secrets["GITHUB_REPO"])
+                        remote_file = repo.get_contents(FILTERS_FILE)
+                        remote_text = remote_file.decoded_content.decode("utf-8")
+                        if remote_text.strip():
+                            with open(FILTERS_FILE, "w", encoding="utf-8") as f:
+                                f.write(remote_text)
+                    except Exception:
+                        pass
+                sync_mgr["boot_loaded"] = True
+
+    if os.path.exists(FILTERS_FILE):
+        try:
+            with open(FILTERS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _schedule_github_filter_push(json_str):
+    if "GITHUB_TOKEN" not in st.secrets or "GITHUB_REPO" not in st.secrets:
+        return
+
+    token = st.secrets["GITHUB_TOKEN"]
+    repo_name = st.secrets["GITHUB_REPO"]
+    sync_mgr = _get_filter_sync_manager()
+
+    def _bg_push(payload_text):
+        with sync_mgr["push_lock"]:
+            # Skip if a newer filter change has already superseded this payload
+            if payload_text != sync_mgr["last_json"]:
+                return
+            try:
+                g = Github(token)
+                repo = g.get_repo(repo_name)
+                push_to_github(repo, FILTERS_FILE, payload_text, "Auto-saved timetable filters")
+            except Exception:
+                pass
+
+    with sync_mgr["lock"]:
+        if sync_mgr["timer"] is not None:
+            sync_mgr["timer"].cancel()
+        timer = threading.Timer(3.0, _bg_push, args=(json_str,))
+        timer.daemon = True
+        sync_mgr["timer"] = timer
+        timer.start()
+
+
+# Restore saved filters once whenever a new browser session or device connects
+if not st.session_state.get("_filters_restored"):
+    st.session_state["_filters_restored"] = True
+    st.session_state["_filters_just_restored"] = True
+    saved_filters = _load_persisted_filters()
+
+    for k, val in saved_filters.items():
+        if k.startswith("slide_") or k == "prev_slide_2":
+            if isinstance(val, (list, tuple)) and len(val) == 2:
+                lo = max(8, min(17, int(val[0])))
+                hi = max(lo, min(17, int(val[1])))
+                st.session_state[k] = (lo, hi)
+        elif k.startswith(("preset_", "chk_", "avail_")):
+            st.session_state[k] = bool(val)
+        elif k in ("global_included", "global_exceptions"):
+            st.session_state[k] = str(val)
+        elif (
+            k in ("global_ban_halls", "global_req_halls", "global_ban_shubas", "global_req_shubas")
+            or k.startswith(("ban_", "req_"))
+        ):
+            if isinstance(val, list):
+                st.session_state[k] = [str(x) for x in val]
+
+# Initialize remaining default filter states (only if not already restored)
+for preset_key in [
+    "preset_all",
+    "preset_morning",
+    "preset_evening",
+    "preset_except_mon",
+    "preset_only_mon",
+]:
+    if preset_key not in st.session_state:
+        st.session_state[preset_key] = False
+
+if "global_included" not in st.session_state:
+    st.session_state["global_included"] = ""
+if "global_exceptions" not in st.session_state:
+    st.session_state["global_exceptions"] = ""
+
+for d_init in range(1, 6):
+    if f"chk_{d_init}" not in st.session_state:
+        st.session_state[f"chk_{d_init}"] = True
+    if f"slide_{d_init}" not in st.session_state:
+        st.session_state[f"slide_{d_init}"] = (8, 12)
+
+if "prev_slide_2" not in st.session_state:
+    st.session_state["prev_slide_2"] = (8, 12)
+
+if "avail_opened" not in st.session_state:
+    st.session_state["avail_opened"] = True
+if "avail_enrolled" not in st.session_state:
+    st.session_state["avail_enrolled"] = True
+if "avail_closed" not in st.session_state:
+    st.session_state["avail_closed"] = False
+
+
+def parse_day_hour_slots(slot_str):
+    """
+    Parses global Day-Hour inputs into a set of (day, hour) tuples.
+    Supports formats like: '2-10', '2-10, 1-11', '2- 08', '2-8&9', '2-10 & 3-11', '2-10:00', and Arabic numerals.
+    """
+    if not slot_str or not str(slot_str).strip():
+        return set()
+
+    arabic_to_western = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    cleaned = str(slot_str).translate(arabic_to_western)
+    cleaned = cleaned.replace("–", "-").replace("—", "-")
+    cleaned = re.sub(r":\d+", "", cleaned)
+
+    slots = set()
+    pattern = r"(\d+)\s*-\s*(\d+(?:\s*&\s*\d+(?!\s*-))*)"
+    for day_str, hours_group in re.findall(pattern, cleaned):
+        day_num = int(day_str)
+        for hour_str in re.findall(r"\d+", hours_group):
+            slots.add((day_num, int(hour_str)))
+    return slots
+
+
+def _active_base_range():
+    if st.session_state.get("preset_all"):
+        return (8, 17)
+    if st.session_state.get("preset_morning"):
+        return (8, 12)
+    if st.session_state.get("preset_evening"):
+        return (13, 17)
+    prev = st.session_state.get("prev_slide_2", (8, 12))
+    return prev if prev != (8, 9) else (8, 12)
+
+
+def on_range_preset_change(selected_key):
+    range_map = {
+        "preset_all": (8, 17),
+        "preset_morning": (8, 12),
+        "preset_evening": (13, 17),
+    }
+    if not st.session_state[selected_key]:
+        return
+
+    for k in range_map:
+        if k != selected_key:
+            st.session_state[k] = False
+
+    target_range = range_map[selected_key]
+    st.session_state["prev_slide_2"] = target_range
+
+    for d in range(1, 6):
+        st.session_state[f"chk_{d}"] = True
+        if d == 2 and st.session_state.get("preset_only_mon"):
+            st.session_state["slide_2"] = (8, 9)
+        elif d == 2 and st.session_state.get("preset_except_mon"):
+            st.session_state["slide_2"] = (
+                max(11, target_range[0]),
+                max(11, target_range[1]),
+            )
+        else:
+            st.session_state[f"slide_{d}"] = target_range
+
+
+def on_except_mon_change():
+    if st.session_state["preset_except_mon"]:
+        was_only_mon = st.session_state.get("preset_only_mon", False)
+        st.session_state["preset_only_mon"] = False
+        st.session_state["chk_2"] = True
+
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_only_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
+
+        base_start, base_end = _active_base_range()
+        st.session_state["slide_2"] = (max(11, base_start), max(11, base_end))
+    else:
+        st.session_state["slide_2"] = _active_base_range()
+
+
+def on_only_mon_change():
+    if st.session_state["preset_only_mon"]:
+        was_except_mon = st.session_state.get("preset_except_mon", False)
+        st.session_state["preset_except_mon"] = False
+        st.session_state["chk_2"] = True
+
+        cur_2 = st.session_state.get("slide_2", (8, 12))
+        if not was_except_mon and cur_2 != (8, 9):
+            st.session_state["prev_slide_2"] = cur_2
+
+        st.session_state["slide_2"] = (8, 9)
+    else:
+        st.session_state["slide_2"] = _active_base_range()
+
+
+def on_manual_day_change(day_num):
+    if not st.session_state[f"chk_{day_num}"]:
+        st.session_state["preset_all"] = False
+        st.session_state["preset_morning"] = False
+        st.session_state["preset_evening"] = False
+        if day_num == 2:
+            st.session_state["preset_except_mon"] = False
+            st.session_state["preset_only_mon"] = False
+        return
+
+    if day_num == 2:
+        cur_2 = st.session_state["slide_2"]
+        if cur_2 != (8, 9):
+            st.session_state["preset_only_mon"] = False
+        if cur_2[0] < 11:
+            st.session_state["preset_except_mon"] = False
+
+        if not st.session_state["preset_only_mon"] and not st.session_state["preset_except_mon"]:
+            st.session_state["prev_slide_2"] = cur_2
+        elif st.session_state["preset_except_mon"]:
+            prev_start = st.session_state.get("prev_slide_2", (8, 12))[0]
+            st.session_state["prev_slide_2"] = (prev_start, cur_2[1])
+
+    for k, expected in [
+        ("preset_all", (8, 17)),
+        ("preset_morning", (8, 12)),
+        ("preset_evening", (13, 17)),
+    ]:
+        if st.session_state[k]:
+            matches_all = True
+            for d in range(1, 6):
+                if not st.session_state[f"chk_{d}"]:
+                    matches_all = False
+                    break
+                if d == 2 and st.session_state["preset_only_mon"]:
+                    expected_d = (8, 9)
+                elif d == 2 and st.session_state["preset_except_mon"]:
+                    expected_d = (max(11, expected[0]), max(11, expected[1]))
+                else:
+                    expected_d = expected
+                if st.session_state[f"slide_{d}"] != expected_d:
+                    matches_all = False
+                    break
+            if not matches_all:
+                st.session_state[k] = False
+
+
+with st.sidebar.expander("⚙️ Filter By Day & Time", expanded=st.session_state["exp_day"]):
+    # --- Instant Preset Checkboxes ---
+    with st.container(border=True):
+        st.checkbox(
+            "All Schedule",
+            key="preset_all",
+            on_change=on_range_preset_change,
+            args=("preset_all",),
+        )
+        st.checkbox(
+            "Morning Schedule",
+            key="preset_morning",
+            on_change=on_range_preset_change,
+            args=("preset_morning",),
+        )
+        st.checkbox(
+            "Evening Schedule",
+            key="preset_evening",
+            on_change=on_range_preset_change,
+            args=("preset_evening",),
+        )
+        st.checkbox(
+            "Monday Until 9:50 AM",
+            key="preset_only_mon",
+            on_change=on_only_mon_change,
+        )
+        st.checkbox(
+            "Monday from 11AM",
+            key="preset_except_mon",
+            on_change=on_except_mon_change,
+        )
+
+    # --- Global Included & Excepted Hours ---
+    with st.container(border=True):
+        st.markdown(
+            "<div style='font-size: 13px; color: #cccccc; padding-bottom: 12px;'>Included Hours</div>",
+            unsafe_allow_html=True,
+        )
+        global_included_str = st.text_input(
+            "Global Included Hours",
+            placeholder="e.g. 2-13, 3-14",
+            key="global_included",
+            label_visibility="collapsed",
+        )
+
+        st.markdown(
+            "<div style='font-size: 13px; color: #cccccc; padding-top: 8px; padding-bottom: 12px;'>Excepted Hours</div>",
+            unsafe_allow_html=True,
+        )
+        global_exception_str = st.text_input(
+            "Global Exceptions",
+            placeholder="e.g. 2-10, 1-11",
+            key="global_exceptions",
+            label_visibility="collapsed",
+        )
+
+    days_config = {
+        1: "1 Sunday",
+        2: "2 Monday",
+        3: "3 Tuesday",
+        4: "4 Wednesday",
+        5: "5 Thursday",
+    }
+
+    day_filters = {}
+
+    for day_num, label in days_config.items():
+        with st.container(border=True):
+            is_on = st.checkbox(
+                label,
+                key=f"chk_{day_num}",
+                on_change=on_manual_day_change,
+                args=(day_num,),
+            )
+
+            time_range = st.slider(
+                "Hours",
+                8,
+                17,
+                format="%02d",
+                key=f"slide_{day_num}",
+                label_visibility="collapsed",
+                disabled=not is_on,
+                on_change=on_manual_day_change,
+                args=(day_num,),
+            )
+
+            day_filters[day_num] = {"range": time_range} if is_on else None
+
+included_slots = parse_day_hour_slots(global_included_str)
+excepted_slots = parse_day_hour_slots(global_exception_str)
+
+
+def is_valid_time(row):
+    if str(row.get("STATUS", "")).strip() == "مضافة":
+        return True
+    day = int(row["day"])
+    start = int(row["start_time"])
+    if (day, start) in excepted_slots:
+        return False
+    if (day, start) in included_slots:
+        return True
+    config = day_filters.get(day)
+    if config is None:
+        return False
+    r_start, r_end = config["range"]
+    return r_start <= start <= r_end
+
+
+is_valid_mask = parsed_df.apply(is_valid_time, axis=1)
+invalid_ids = parsed_df.loc[~is_valid_mask, "ID"].unique()
+valid_blocks_df = parsed_df[~parsed_df["ID"].isin(invalid_ids)].copy()
+
+
+# ==========================================
+# 9B. ENROLLMENT & AVAILABILITY OVERRIDES
+# ==========================================
+with st.sidebar.expander("⚙️ Filter By Availability", expanded=st.session_state["exp_avail"]):
+    if "STATUS" in raw_df.columns:
+        show_opened = st.checkbox("Opened", key="avail_opened")
+        show_enrolled = st.checkbox("Enrolled", key="avail_enrolled")
+        show_closed = st.checkbox("Closed", key="avail_closed")
+
+        status_series = valid_blocks_df["STATUS"].astype(str).str.strip()
+        closed_mask = status_series.str.contains("مغلقة", na=False)
+        is_muzafaa_mask = status_series == "مضافة"
+        is_enrolled_mask = (
+            status_series.isin(["مسجلة", "مضافة"])
+            | (
+                valid_blocks_df["ID"].apply(_norm_sec_id).isin(enrolled_ids)
+                if enrolled_ids
+                else pd.Series(False, index=valid_blocks_df.index)
+            )
+        )
+
+        allowed_masks = []
+        if show_opened:
+            allowed_masks.append(~closed_mask & ~is_enrolled_mask)
+        if show_enrolled:
+            allowed_masks.append(is_enrolled_mask)
+        if show_closed:
+            allowed_masks.append(closed_mask & ~is_enrolled_mask)
+
+        if allowed_masks:
+            final_mask = allowed_masks[0]
+            for m in allowed_masks[1:]:
+                final_mask = final_mask | m
+            # Always keep "مضافة" sections so their occupied hours stay locked in the solver
+            valid_blocks_df = valid_blocks_df[final_mask | is_muzafaa_mask]
+        else:
+            valid_blocks_df = valid_blocks_df.iloc[0:0]
+
+
+# ==========================================
+# 10. GLOBAL HALL & SHUBA RULES (REQUIRE / BAN)
+# ==========================================
+with st.sidebar.expander("⚙️ Filter By Hall & IDs", expanded=st.session_state["exp_halls"]):
+    all_halls = sorted(
+        [str(h) for h in raw_df["HALL"].dropna().astype(str).unique() if h.strip()]
+    )
+    all_shubas = sorted(
+        [str(s) for s in raw_df["ID"].dropna().astype(str).unique() if s.strip()]
+    )
+
+    if "global_ban_halls" in st.session_state:
+        st.session_state["global_ban_halls"] = [
+            h for h in st.session_state["global_ban_halls"] if h in all_halls
+        ]
+    banned_halls = st.multiselect(
+        "Ban Halls", options=all_halls, key="global_ban_halls"
+    )
+    remaining_halls = [h for h in all_halls if h not in banned_halls]
+    if "global_req_halls" in st.session_state:
+        st.session_state["global_req_halls"] = [
+            h for h in st.session_state["global_req_halls"] if h in remaining_halls
+        ]
+    required_halls = st.multiselect(
+        "Require Halls", options=remaining_halls, key="global_req_halls"
+    )
+
+    if "global_ban_shubas" in st.session_state:
+        st.session_state["global_ban_shubas"] = [
+            s for s in st.session_state["global_ban_shubas"] if s in all_shubas
+        ]
+    banned_shubas = st.multiselect(
+        "Ban Shubas (IDs)", options=all_shubas, key="global_ban_shubas"
+    )
+    remaining_shubas = [s for s in all_shubas if s not in banned_shubas]
+    if "global_req_shubas" in st.session_state:
+        st.session_state["global_req_shubas"] = [
+            s for s in st.session_state["global_req_shubas"] if s in remaining_shubas
+        ]
+    required_shubas = st.multiselect(
+        "Require Shubas (IDs)", options=remaining_shubas, key="global_req_shubas"
+    )
+
+if banned_halls:
+    is_muzafaa_row = valid_blocks_df["STATUS"].astype(str).str.strip() == "مضافة"
+    valid_blocks_df = valid_blocks_df[
+        ~valid_blocks_df["HALL"].astype(str).isin(banned_halls) | is_muzafaa_row
+    ]
+if required_halls:
+    is_muzafaa_row = valid_blocks_df["STATUS"].astype(str).str.strip() == "مضافة"
+    valid_blocks_df = valid_blocks_df[
+        valid_blocks_df["HALL"].astype(str).isin(required_halls) | is_muzafaa_row
+    ]
+
+if banned_shubas:
+    valid_blocks_df = valid_blocks_df[
+        ~valid_blocks_df["ID"].astype(str).isin(banned_shubas)
+    ]
+if required_shubas:
+    valid_blocks_df = valid_blocks_df[
+        valid_blocks_df["ID"].astype(str).isin(required_shubas)
+    ]
+
+
+# ==========================================
+# 11. SUBJECT-SPECIFIC TEACHER RULES
+# ==========================================
+with st.sidebar.expander("⚙️ Filter By teachers", expanded=st.session_state["exp_teachers"]):
+    all_subjects = [str(c) for c in raw_df["CODE"].dropna().drop_duplicates().astype(str)]
+    subject_rules = {}
+
+    if not all_subjects:
+        st.markdown("<p style='color: #888888; font-size: 14px;'>No subjects available to filter.</p>", unsafe_allow_html=True)
+
+    for subj in all_subjects:
+        subj_name_row = raw_df[raw_df["CODE"].astype(str) == subj]
+        subj_name = subj_name_row["NAME"].iloc[0] if not subj_name_row.empty else ""
+
+        with st.container(border=True):
+            st.markdown(f"<div dir='rtl' style='font-size: 14px; font-weight: bold; margin-bottom: 4px; color: #ffffff; text-align: right;'>📚 {subj_name}</div>", unsafe_allow_html=True)
+
+            teachers_for_subj = sorted(
+                raw_df[raw_df["CODE"].astype(str) == subj]["TEACHER"].astype(str).unique()
+            )
+
+            ban_key = f"ban_{subj}"
+            req_key = f"req_{subj}"
+            if ban_key in st.session_state:
+                st.session_state[ban_key] = [
+                    t for t in st.session_state[ban_key] if t in teachers_for_subj
+                ]
+            banned_t = st.multiselect(
+                "Ban Teachers", options=teachers_for_subj, key=ban_key
+            )
+            remaining_t = [t for t in teachers_for_subj if t not in banned_t]
+            if req_key in st.session_state:
+                st.session_state[req_key] = [
+                    t for t in st.session_state[req_key] if t in remaining_t
+                ]
+            required_t = st.multiselect(
+                "Require Teachers (1st, 2nd, 3rd...)",
+                options=remaining_t,
+                key=req_key,
+            )
+
+            if len(required_t) > 1:
+                rank_html = " &nbsp;←&nbsp; ".join(
+                    f"<span style='color:#75d466; font-weight:bold;'>#{i}</span> {t}"
+                    for i, t in enumerate(required_t, start=1)
+                )
+                st.markdown(
+                    f"<div dir='rtl' style='font-size: 12px; color: #cccccc; text-align: right; padding-top: 2px; padding-bottom: 14px;'>{rank_html}</div>",
+                    unsafe_allow_html=True,
+                )
+
+            subject_rules[subj] = {"ban": banned_t, "require": required_t}
+
+# Apply bans strictly; keep all required teachers in the pool so #2/#3 work as alternates in the solver
+for subj, rules in subject_rules.items():
+    if rules["ban"]:
+        valid_blocks_df = valid_blocks_df[
+            ~(
+                (valid_blocks_df["CODE"].astype(str) == subj)
+                & (valid_blocks_df["TEACHER"].astype(str).isin(rules["ban"]))
+            )
+        ]
+    if rules["require"]:
+        valid_blocks_df = valid_blocks_df[
+            ~(
+                (valid_blocks_df["CODE"].astype(str) == subj)
+                & (~valid_blocks_df["TEACHER"].astype(str).isin(rules["require"]))
+            )
+        ]
+
+
+def _reset_all_filters_callback(subjects_list):
+    for k in [
+        "preset_all",
+        "preset_morning",
+        "preset_evening",
+        "preset_except_mon",
+        "preset_only_mon",
+    ]:
+        st.session_state[k] = False
+    st.session_state["global_included"] = ""
+    st.session_state["global_exceptions"] = ""
+    for d in range(1, 6):
+        st.session_state[f"chk_{d}"] = True
+        st.session_state[f"slide_{d}"] = (8, 12)
+    st.session_state["prev_slide_2"] = (8, 12)
+    st.session_state["avail_opened"] = True
+    st.session_state["avail_enrolled"] = True
+    st.session_state["avail_closed"] = False
+    for k in [
+        "global_ban_halls",
+        "global_req_halls",
+        "global_ban_shubas",
+        "global_req_shubas",
+    ]:
+        st.session_state[k] = []
+    for subj in subjects_list:
+        st.session_state[f"ban_{subj}"] = []
+        st.session_state[f"req_{subj}"] = []
+
+
+st.sidebar.button(
+    "🔄 Reset All Filters",
+    use_container_width=True,
+    on_click=_reset_all_filters_callback,
+    args=(all_subjects,),
+)
+
+
+def save_filters_persistently(subjects_list):
+    keys_to_save = [
+        "preset_all",
+        "preset_morning",
+        "preset_evening",
+        "preset_except_mon",
+        "preset_only_mon",
+        "global_included",
+        "global_exceptions",
+        "prev_slide_2",
+        "avail_opened",
+        "avail_enrolled",
+        "avail_closed",
+        "global_ban_halls",
+        "global_req_halls",
+        "global_ban_shubas",
+        "global_req_shubas",
+    ]
+    for d in range(1, 6):
+        keys_to_save.append(f"chk_{d}")
+        keys_to_save.append(f"slide_{d}")
+
+    payload = {}
+    for k in keys_to_save:
+        val = st.session_state.get(k)
+        if isinstance(val, tuple):
+            val = list(val)
+        payload[k] = val
+
+    for subj in subjects_list:
+        for prefix in ("ban_", "req_"):
+            k = f"{prefix}{subj}"
+            cur = st.session_state.get(k, [])
+            if cur:
+                payload[k] = list(cur)
+
+    json_str = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+    sync_mgr = _get_filter_sync_manager()
+
+    # Do not trigger a write/push right after restoring from disk/GitHub on page open
+    if st.session_state.get("_filters_just_restored"):
+        st.session_state["_filters_just_restored"] = False
+        if sync_mgr["last_json"] is None:
+            sync_mgr["last_json"] = json_str
+        return
+
+    if json_str == sync_mgr["last_json"]:
+        return
+
+    with sync_mgr["lock"]:
+        sync_mgr["last_json"] = json_str
+        try:
+            with open(FILTERS_FILE, "w", encoding="utf-8") as f:
+                f.write(json_str)
+        except Exception:
+            pass
+
+    _schedule_github_filter_push(json_str)
+
+
+save_filters_persistently(all_subjects)
+
+# ==========================================
+# 11B. SIDEBAR - COPY TEACHERS LIST
+# ==========================================
+with st.sidebar.expander("📋 Copy Teachers List", expanded=False):
+    st.markdown(
+        """
+        <style>
+            [data-testid="stSidebar"] [data-testid="stCode"] pre,
+            [data-testid="stSidebar"] [data-testid="stCode"] code {
+                direction: rtl !important;
+                text-align: right !important;
+                font-family: 'Tajawal', sans-serif !important;
+                white-space: pre-wrap !important;
+                font-size: 13px !important;
+                line-height: 1.7 !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    use_filtered_teachers = st.checkbox(
+        "Apply current filters", value=False, key="copy_teachers_filtered"
+    )
+    source_df = valid_blocks_df if use_filtered_teachers else raw_df
+
+    subject_name_map = {}
+    for subj in all_subjects:
+        row_match = raw_df[raw_df["CODE"].astype(str) == subj]
+        subject_name_map[subj] = (
+            row_match["NAME"].iloc[0] if not row_match.empty else subj
+        )
+
+    copy_scope = st.selectbox(
+        "Subject",
+        options=["All Subjects"] + all_subjects,
+        format_func=lambda x: "All Subjects" if x == "All Subjects" else subject_name_map.get(x, x),
+        key="copy_teachers_scope",
+        label_visibility="collapsed",
+    )
+
+    selected_subjects = all_subjects if copy_scope == "All Subjects" else [copy_scope]
+    blocks_text = []
+
+    for subj in selected_subjects:
+        subj_name = subject_name_map.get(subj, subj)
+        subj_rows = source_df[source_df["CODE"].astype(str) == subj]
+
+        teachers_set = set()
+        has_tbd = False
+
+        for raw_t in subj_rows["TEACHER"].fillna("").astype(str):
+            t = raw_t.strip()
+            if not t or t.upper() == "TBD" or "لم يحدد" in t:
+                has_tbd = True
+            else:
+                teachers_set.add(t)
+
+        teachers = sorted(teachers_set)
+        lines = [f"الأساتذة المحددون لمادة {subj_name}:"]
+
+        if teachers:
+            for idx, teacher_name in enumerate(teachers, start=1):
+                lines.append(f"{idx}- {teacher_name}")
+            if has_tbd:
+                lines.append("ودكاترة لم يتم تحديدهم من قبل الكلية")
+        elif has_tbd:
+            lines.append("لم يتم تحديد الأساتذة من قبل الكلية بعد")
+        else:
+            lines.append("لا توجد شعب مطابقة للفلاتر الحالية")
+
+        blocks_text.append("\n".join(lines))
+
+    final_teachers_text = "\n\n".join(blocks_text)
+    st.code(final_teachers_text, language=None)
+
+
+# ==========================================
+# 12. DATA GROUPING & SOLVER
+# ==========================================
+sections_by_subject = {}
+# Preserve the exact appearance order from raw_df
+for code, group in valid_blocks_df.groupby("CODE", sort=False):
+    code_str = str(code)
+    req_order = subject_rules.get(code_str, {}).get("require", [])
+    rank_map = {t: i for i, t in enumerate(req_order)}
+
+    subj_sections = []
+    for sec_id, sec_group in group.groupby("ID", sort=False):
+        blocks = [
+            {"day": r["day"], "start_time": r["start_time"]}
+            for _, r in sec_group.iterrows()
+        ]
+        matching_row = raw_df[raw_df["ID"] == sec_id].iloc[0]
+        teacher_name = str(matching_row["TEACHER"])
+        teacher_rank = rank_map.get(teacher_name, 0) if req_order else 0
+
+        subj_sections.append({
+            "code": code_str,
+            "name": matching_row["NAME"],
+            "id": sec_id,
+            "hall": matching_row["HALL"],
+            "venue": matching_row["VENUE"],
+            "teacher": matching_row["TEACHER"],
+            "status": matching_row.get("STATUS", "N/A"),
+            "blocks": blocks,
+            "teacher_rank": teacher_rank,
+        })
+
+    # Order sections within each subject by priority (0 = #1, 1 = #2, 2 = #3...)
+    if req_order:
+        subj_sections.sort(key=lambda s: s["teacher_rank"])
+
+    sections_by_subject[code_str] = subj_sections
+
+target_subjects = list(sections_by_subject.keys())
+all_parsed_subjects = list(parsed_df["CODE"].dropna().astype(str).unique())
+total_required_subjects = len(all_parsed_subjects)
+
+enrolled_only_mode = (
+    st.session_state.get("avail_enrolled", False)
+    and not st.session_state.get("avail_opened", False)
+    and not st.session_state.get("avail_closed", False)
+)
+
+code_to_name = (
+    raw_df.assign(_code=raw_df["CODE"].astype(str))
+    .drop_duplicates(subset=["_code"])
+    .set_index("_code")["NAME"]
+    .to_dict()
+)
+
+
+@st.cache_data
+def generate_schedules(subjects_dict, targets):
+    original_order = {code: idx for idx, code in enumerate(targets)}
+
+    # Solve subjects with ranked alternates and fewer options first for faster pruning
+    solver_targets = sorted(
+        targets,
+        key=lambda c: (
+            0 if len({s.get("teacher_rank", 0) for s in subjects_dict[c]}) > 1 else 1,
+            len(subjects_dict[c]),
+        ),
+    )
+
+    min_ranks = [min(s.get("teacher_rank", 0) for s in subjects_dict[c]) for c in solver_targets]
+    max_ranks = [max(s.get("teacher_rank", 0) for s in subjects_dict[c]) for c in solver_targets]
+
+    # Minimum achievable rank sum from index i onward (used to prune impossible branches)
+    min_suffix = [0] * (len(solver_targets) + 1)
+    for i in range(len(solver_targets) - 1, -1, -1):
+        min_suffix[i] = min_suffix[i + 1] + min_ranks[i]
+
+    min_budget = min_suffix[0]
+    max_budget = sum(max_ranks)
+
+    # Strict fallback: try best possible teacher rank tier first; only relax if 0 schedules exist
+    for budget in range(min_budget, max_budget + 1):
+        valid_schedules = []
+
+        def backtrack(idx, current_schedule, occupied_slots, current_rank_sum):
+            if len(valid_schedules) >= 100:
+                return
+            if idx == len(solver_targets):
+                ordered_sched = sorted(
+                    current_schedule, key=lambda s: original_order[s["code"]]
+                )
+                valid_schedules.append(ordered_sched)
+                return
+
+            remaining_min = min_suffix[idx + 1]
+            for section in subjects_dict[solver_targets[idx]]:
+                new_rank_sum = current_rank_sum + section.get("teacher_rank", 0)
+                if new_rank_sum + remaining_min > budget:
+                    # Sections are sorted ascending by teacher_rank, so later ones also exceed budget
+                    break
+
+                overlap = False
+                for b in section["blocks"]:
+                    if (b["day"], b["start_time"]) in occupied_slots:
+                        overlap = True
+                        break
+                if not overlap:
+                    current_schedule.append(section)
+                    for b in section["blocks"]:
+                        occupied_slots.add((b["day"], b["start_time"]))
+                    backtrack(idx + 1, current_schedule, occupied_slots, new_rank_sum)
+                    current_schedule.pop()
+                    for b in section["blocks"]:
+                        occupied_slots.remove((b["day"], b["start_time"]))
+
+        backtrack(0, [], set(), 0)
+        if valid_schedules:
+            return valid_schedules
+
+    return []
+
+
+def calculate_schedule_score(schedule):
+    day_slots = {}
+    for sec in schedule:
+        for b in sec["blocks"]:
+            d, t = b["day"], b["start_time"]
+            if d not in day_slots:
+                day_slots[d] = []
+            day_slots[d].append(t)
+
+    total_gaps = 0
+    for d, times in day_slots.items():
+        times = sorted(list(set(times)))
+        if len(times) > 1:
+            span = (max(times) + 1) - min(times)
+            gaps = span - len(times)
+            total_gaps += gaps
+
+    total_rank_penalty = sum(sec.get("teacher_rank", 0) for sec in schedule)
+    max_rank_penalty = max((sec.get("teacher_rank", 0) for sec in schedule), default=0)
+    return (total_rank_penalty, max_rank_penalty, total_gaps)
+
+
+# Do not st.stop() on 0 schedules so Section 14 (Muse App Brief) stays accessible
+if enrolled_only_mode:
+    # Show whatever enrolled subjects passed filters instead of demanding every subject in data.html
+    schedules = (
+        generate_schedules(sections_by_subject, target_subjects)
+        if target_subjects
+        else []
+    )
+    schedules = sorted(schedules, key=calculate_schedule_score)
+
+    enrolled_in_parsed = list(
+        parsed_df[
+            parsed_df["STATUS"].astype(str).str.strip().isin(["مسجلة", "مضافة"])
+        ]["CODE"].dropna().astype(str).unique()
+    )
+    hidden_enrolled = [c for c in enrolled_in_parsed if c not in sections_by_subject]
+    if hidden_enrolled:
+        hidden_labels = "، ".join(f"{code_to_name.get(c, c)} ({c})" for c in hidden_enrolled)
+        st.info(
+            f"ℹ️ Enrolled-Only View — {len(hidden_enrolled)} enrolled course(s) hidden by active Day/Time, Hall, or Teacher filters: {hidden_labels}"
+        )
+elif len(target_subjects) < total_required_subjects:
+    schedules = []
+    missing_codes = [c for c in all_parsed_subjects if c not in sections_by_subject]
+    missing_labels = "، ".join(f"{code_to_name.get(c, c)} ({c})" for c in missing_codes)
+    st.info(f"ℹ️ Filtered out (0 matching sections): {missing_labels}")
+else:
+    schedules = (
+        generate_schedules(sections_by_subject, target_subjects)
+        if target_subjects
+        else []
+    )
+    schedules = sorted(schedules, key=calculate_schedule_score)
+    if not schedules:
+        st.info("ℹ️ Every subject has matching sections, but all remaining combinations have time conflicts.")
+
+
+# ==========================================
+# 13. IMAGE GENERATOR & UI RENDERING
+# ==========================================
+
+def fix_arabic(text):
+    if not text.strip():
+        return ""
+    return get_display(arabic_reshaper.reshape(str(text)))
+
+
+def draw_schedule_image(schedule):
+    import matplotlib.font_manager as fm
+
+    # Setup figure with dark background
+    fig, ax = plt.subplots(figsize=(12, 7), facecolor='#000000')
+    ax.set_facecolor('#000000')
+    ax.axis("tight")
+    ax.axis("off")
+
+    # Correct right-to-left column headers matching visual view
+    cols = ["الوقت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس"]
+    cols_reshaped = [fix_arabic(c) for c in cols]
+
+    # Dynamically find active hours just like the visual view
+    active_hours = set()
+    for section in schedule:
+        for b in section["blocks"]:
+            active_hours.add(b["start_time"])
+    sorted_hours = sorted(list(active_hours))
+
+    if not sorted_hours:
+        sorted_hours = list(range(8, 13))
+
+    num_rows = len(sorted_hours)
+    cell_text = [["" for _ in range(6)] for _ in range(num_rows)]
+    cell_details = [["" for _ in range(6)] for _ in range(num_rows)]
+
+    # Map day numbers to column index (Sunday=1 -> col 1, Monday=2 -> col 2, etc.)
+    col_map = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+
+    for row_idx, hour in enumerate(sorted_hours):
+        cell_text[row_idx][0] = f"{hour}:00"
+
+    for section in schedule:
+        code_val = section['code']
+        sec_id = section['id']
+        raw_hall = str(section.get('hall', '')).replace("ش", "").replace("SHR", "").strip()
+        hall_str = f" - قــ {raw_hall}" if raw_hall else ""
+
+        main_label = fix_arabic(code_val)
+        sub_label = fix_arabic(f"(شـ {sec_id}{hall_str})")
+
+        for b in section["blocks"]:
+            if b["start_time"] in sorted_hours:
+                row_idx = sorted_hours.index(b["start_time"])
+                col_idx = col_map.get(b["day"])
+                if col_idx is not None:
+                    cell_text[row_idx][col_idx] = main_label
+                    cell_details[row_idx][col_idx] = sub_label
+
+    # Build Matplotlib table
+    table = ax.table(
+        cellText=[["" for _ in range(6)] for _ in range(num_rows)],
+        colLabels=cols_reshaped,
+        loc="center",
+        cellLoc="center",
+    )
+    table.scale(1, 2.5)
+
+    # Check available system font safely
+    available_fonts = fm.get_font_names()
+    chosen_font = "Tajawal" if "Tajawal" in available_fonts else "Segoe UI"
+
+    # Style cells to match the dark theme, borders, and colors precisely
+    for (row, col), cell in table.get_celld().items():
+        cell.set_edgecolor("#333333")
+        cell.set_linewidth(1.0)
+
+        if row == 0:
+            # Header Row (Dark Gray)
+            cell.set_facecolor("#212121")
+            text_obj = cell.get_text()
+            text_obj.set_text(cols_reshaped[col])
+            text_obj.set_fontname(chosen_font)
+            text_obj.set_fontsize(13)
+            text_obj.set_color("white")
+            text_obj.set_weight("bold")
+        else:
+            r_idx = row - 1
+            hour_val = sorted_hours[r_idx]
+
+            if col == 0:
+                # Time Column (Dark Gray)
+                cell.set_facecolor("#212121")
+                text_obj = cell.get_text()
+                text_obj.set_text(cell_text[r_idx][0])
+                text_obj.set_fontname(chosen_font)
+                text_obj.set_fontsize(12)
+                text_obj.set_color("white")
+                text_obj.set_weight("bold")
+            else:
+                day_num = 6 - col  # Maps back columns to days (Sunday=1 to Thursday=5)
+                has_content = cell_text[r_idx][col] != ""
+
+                if has_content:
+                    # Active Class Cell (Solid Black)
+                    cell.set_facecolor("#000000")
+                    main_str = cell_text[r_idx][col]
+                    sub_str = cell_details[r_idx][col]
+                    text_obj = cell.get_text()
+                    text_obj.set_text(f"{main_str}\n{sub_str}")
+                    text_obj.set_fontname(chosen_font)
+                    text_obj.set_fontsize(11)
+                    text_obj.set_color("white")
+                elif day_num == 2 and hour_val == 10:
+                    # Special red slot for Monday 10:00 AM (#220306)
+                    cell.set_facecolor("#220306")
+                    cell.get_text().set_text("")
+                else:
+                    # Empty cell (Solid Black)
+                    cell.set_facecolor("#000000")
+                    cell.get_text().set_text("")
+
+    buf = io.BytesIO()
+    plt.savefig(buf, format="jpg", dpi=300, bbox_inches="tight", facecolor='#000000')
+    buf.seek(0)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+if not schedules:
+    st.warning("No Valid Schedule Found.")
+else:
+    if "sched_idx" not in st.session_state:
+        st.session_state.sched_idx = 0
+
+    if st.session_state.sched_idx >= len(schedules):
+        st.session_state.sched_idx = 0
+
+    st.markdown("""
+        <style>
+            .stSelectbox > div > div {
+                min-height: 48px !important;
+                max-height: 48px !important;
+                height: 48px !important;
+                display: flex !important;
+                align-items: center !important;
+                box-sizing: border-box !important;
+                margin-bottom: 12px !important;
+            }
+
+            .stSelectbox div[data-baseweb="select"] > div {
+                min-height: 48px !important;
+                height: 48px !important;
+                display: flex !important;
+                align-items: center !important;
+            }
+        </style>
+    """, unsafe_allow_html=True)
+
+    total_count = len(schedules)
+    options_list = [f"Schedule {i+1:03d} of {total_count}" for i in range(total_count)]
+
+    selected_option = st.selectbox(
+        "Select Schedule",
+        options=options_list,
+        index=st.session_state.sched_idx,
+        label_visibility="collapsed",
+        key="sched_selectbox"
+    )
+
+    new_idx = options_list.index(selected_option)
+    if new_idx != st.session_state.sched_idx:
+        st.session_state.sched_idx = new_idx
+        st.rerun()
+
+    active_sched = schedules[st.session_state.sched_idx]
+# =============================================================================================================================
+# =============================================================================================================================
+# =============================================================================================================================
+
+    # --- 1. VISUAL VIEW SUBHEADING & TABLE ---
+    st.subheader("A. Visual View")
+
+    active_hours = set()
+    for section in active_sched:
+        for b in section["blocks"]:
+            active_hours.add(b["start_time"])
+
+    # Table background set to black, grid lines set to subtle dark gray (#333333)
+    html_grid = "<table dir='rtl' style='width:100%; text-align:center; border-collapse: collapse; font-family: \"Tajawal\", sans-serif; background-color: #000000; color: #ffffff; border: 1px solid #333333;'>"
+
+    # First row (Header) is dark gray (#212121) with white text and dark gray borders
+    html_grid += "<tr style='background-color: #212121; color: #ffffff;'>"
+    html_grid += "<th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الوقت</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الأحد</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الاثنين</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الثلاثاء</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الأربعاء</th><th style='border: 1px solid #333333; padding: 8px; color: #ffffff;'>الخميس</th></tr>"
+
+    col_map_html = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+
+    sorted_active_hours = sorted(list(active_hours))
+
+    for hour in sorted_active_hours:
+        html_grid += "<tr style='background-color: #000000; border: 1px solid #333333;'>"
+
+        # First column (Time column) is dark gray (#212121) with white text
+        html_grid += f"<td style='background-color: #212121; color: #ffffff; border: 1px solid #333333; padding: 8px;'><b>{hour}:00</b></td>"
+
+        row_cells = [""] * 5
+        row_cell_meta = [{} for _ in range(5)]
+
+        for section in active_sched:
+            for b in section["blocks"]:
+                if b["start_time"] == hour:
+                    c_idx = col_map_html.get(b["day"])
+                    if c_idx:
+                        code_val = section.get('code', '')
+                        sec_id = section.get('id', '')
+                        raw_hall = str(section.get('hall', '')).replace("ش", "").replace("SHR", "").strip()
+
+                        details_display = f"<br><small style='color: #ffffff;'>(شـ {sec_id} - قــ {raw_hall})</small>" if raw_hall else f"<br><small style='color: #ffffff;'>(شـ {sec_id})</small>"
+                        row_cells[c_idx - 1] = f"<b style='color: #ffffff;'>{code_val}</b>{details_display}"
+                        row_cell_meta[c_idx - 1] = {"day": b["day"], "hour": hour}
+
+        for idx, c in enumerate(row_cells):
+            day_num = idx + 1  # 1: Sunday, 2: Monday, etc.
+
+            # Special slot for Monday (2) at 10 AM (10) set to exact hex #220306
+            if not c and day_num == 2 and hour == 10:
+                cell_bg = "#220306"
+                cell_style = f"border: 1px solid #333333; padding: 10px; background-color: {cell_bg}; color: #ffffff;"
+                html_grid += f"<td style='{cell_style}'></td>"
+            elif c:
+                cell_bg = "#000000"
+                html_grid += f"<td style='border: 1px solid #333333; padding: 10px; background-color: {cell_bg}; color: #ffffff;'>{c}</td>"
+            else:
+                # Empty cell with crossed lines pattern matching your dark color palette
+                crossed_lines_bg = (
+                    "background-color: #000000; "
+                    "background-image: linear-gradient(45deg, #16261a 25%, transparent 25%), "
+                    "linear-gradient(-45deg, #16261a 25%, transparent 25%), "
+                    "linear-gradient(45deg, transparent 75%, #16261a 75%), "
+                    "linear-gradient(-45deg, transparent 75%, #16261a 75%); "
+                    "background-size: 16px 16px; "
+                    "background-position: 0 0, 0 8px, 8px -8px, -8px 0px;"
+                )
+                html_grid += f"<td style='border: 1px solid #333333; padding: 10px; {crossed_lines_bg} color: #888888;'></td>"
+
+        html_grid += "</tr>"
+
+    html_grid += "</table>"
+    st.markdown(html_grid, unsafe_allow_html=True)
+
+    # --- 2. EXCEL VIEW SUBHEADING & TABLE ---
+    st.subheader("B. Excel View")
+
+    def _norm_id(val):
+        s = re.sub(r"\.0$", "", str(val).strip())
+        return str(int(s)) if s.isdigit() else s
+
+    enrolled_id_set = set()
+    for raw_id in str(st.session_state.get("auto_enrolled", "")).split(","):
+        if raw_id.strip():
+            enrolled_id_set.add(_norm_id(raw_id))
+    if "enrolled_ids" in globals() and enrolled_ids:
+        for raw_id in enrolled_ids:
+            if str(raw_id).strip():
+                enrolled_id_set.add(_norm_id(raw_id))
+
+    # Include any "مضافة" rows from raw_df even if they had no time blocks in enrolled.html
+    display_rows = list(active_sched)
+    shown_ids = {_norm_id(s.get("id", "")) for s in display_rows}
+    if "STATUS" in raw_df.columns:
+        for _, r in raw_df[raw_df["STATUS"].astype(str).str.strip() == "مضافة"].iterrows():
+            rid = _norm_id(r["ID"])
+            if rid not in shown_ids:
+                display_rows.append({
+                    "code": str(r["CODE"]),
+                    "name": str(r["NAME"]),
+                    "id": r["ID"],
+                    "hall": str(r.get("HALL", "")),
+                    "venue": str(r.get("VENUE", "")),
+                    "teacher": str(r.get("TEACHER", "")),
+                    "status": "مضافة",
+                })
+                shown_ids.add(rid)
+
+    excel_rows_html = ""
+    for s in display_rows:
+        status_val = str(s.get("status", "مفتوحة")).strip()
+        teacher_val = s.get("teacher", "")
+        venue_val = s.get("venue", "")
+        hall_val = str(s.get("hall", "")).replace("ش", "").replace("SHR", "").strip()
+        id_raw = str(s.get("id", "")).strip()
+        name_val = s.get("name", "")
+        code_val = s.get("code", "")
+
+        if status_val == "مضافة":
+            status_cell = '<td class="muzafaa-cell">مضافة</td>'
+        elif ("مسجل" in status_val) or (_norm_id(id_raw) in enrolled_id_set):
+            status_cell = '<td class="enrolled-cell">مسجلة</td>'
+        else:
+            status_cell = f'<td class="normal-cell">{status_val}</td>'
+
+        excel_rows_html += (
+            "<tr>"
+            f"{status_cell}"
+            f'<td class="normal-cell">{teacher_val}</td>'
+            f'<td class="normal-cell">{venue_val}</td>'
+            f'<td class="normal-cell">{hall_val}</td>'
+            f'<td class="normal-cell">{id_raw}</td>'
+            f'<td class="subj-cell">{name_val}</td>'
+            f'<td class="subj-cell">{code_val}</td>'
+            "</tr>"
+        )
+
+    excel_iframe_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+        <style>
+            * {{ box-sizing: border-box; }}
+            html, body {{
+                margin: 0;
+                padding: 0;
+                background-color: #000000;
+                font-family: 'Tajawal', sans-serif;
+            }}
+            .wrap {{
+                width: 100%;
+                overflow-x: auto;
+            }}
+            table {{
+                width: 100%;
+                border-collapse: collapse;
+                font-size: 14px;
+                background-color: #000000;
+                color: #ffffff;
+                border: 1px solid #333333;
+            }}
+            th, td {{
+                border: 1px solid #333333;
+                padding: 12px 10px;
+                text-align: center;
+                vertical-align: middle;
+            }}
+            th {{
+                background-color: #212121;
+                color: #ffffff;
+                font-weight: 700;
+            }}
+            td.normal-cell {{
+                background-color: #000000;
+                color: #ffffff;
+            }}
+            td.subj-cell {{
+                background-color: #212121;
+                color: #ffffff;
+            }}
+            td.enrolled-cell {{
+                background-color: #1a2218;
+                color: #82f274;
+                font-weight: 700;
+                box-shadow: inset 0 0 0 2px #75d466;
+            }}
+            td.muzafaa-cell {{
+                background-color: #132a3a;
+                color: #66c8ff;
+                font-weight: 700;
+                box-shadow: inset 0 0 0 2px #4da6ff;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="wrap">
+            <table dir="ltr">
+                <thead>
+                    <tr>
+                        <th>الحالة</th>
+                        <th>المحاضر</th>
+                        <th>الوقت</th>
+                        <th>رقم القاعة</th>
+                        <th>رقم الشعبة</th>
+                        <th>المقرر</th>
+                        <th>رمز المقرر</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {excel_rows_html}
+                </tbody>
+            </table>
+        </div>
+    </body>
+    </html>
+    """
+
+    table_height = 60 + (len(display_rows) * 56)
+    components.html(excel_iframe_html, height=table_height, scrolling=True)
+
+
+# ==========================================
+# 14. MUSE APP AGENT BRIEF (LIVE CONTEXT BRIDGE)
+# ==========================================
+def build_muse_jadwal_brief(
+    raw_df_in,
+    enrolled_ids_in,
+    subject_rules_in,
+    schedules_in,
+    active_idx,
+    last_updated,
+):
+    def _norm(val):
+        s = re.sub(r"\.0$", "", str(val).strip())
+        return str(int(s)) if s.isdigit() else s
+
+    enrolled_set = {_norm(x) for x in enrolled_ids_in if str(x).strip()}
+
+    lines = [
+        "# JADWAL AGENT BRIEF (FROM DYNAMIC TIMETABLE SOLVER)",
+        f"- **Last Portal Sync (KSA):** {last_updated}",
+        f"- **Total Valid Schedules Found:** {len(schedules_in)}",
+        "",
+        "## 1. CURRENTLY ENROLLED SECTIONS (مسجلة / مضافة)",
+    ]
+
+    enrolled_by_code = {}
+    if not raw_df_in.empty:
+        status_col = (
+            raw_df_in["STATUS"].astype(str).str.strip()
+            if "STATUS" in raw_df_in.columns
+            else pd.Series("", index=raw_df_in.index)
+        )
+        mask = status_col.isin(["مسجلة", "مضافة"]) | raw_df_in["ID"].apply(_norm).isin(enrolled_set)
+        enrolled_rows = raw_df_in[mask].drop_duplicates(subset=["ID"])
+        for _, r in enrolled_rows.iterrows():
+            code = str(r["CODE"]).strip()
+            sec_id = _norm(r["ID"])
+            st_val = str(r.get("STATUS", "مسجلة")).strip()
+            enrolled_by_code[code] = {
+                "id": sec_id,
+                "name": str(r["NAME"]).strip(),
+                "teacher": str(r["TEACHER"]).strip(),
+                "venue": str(r["VENUE"]).strip(),
+                "hall": str(r["HALL"]).replace("SHR", "").strip(),
+                "status": st_val,
+            }
+            lines.append(
+                f"- `{code}` ({r['NAME']}) | **Shuba:** `{sec_id}` | "
+                f"Status: **{st_val}** | Teacher: {r['TEACHER']} | Time: {r['VENUE']} | Hall: {r['HALL']}"
+            )
+    if not enrolled_by_code:
+        lines.append("- None detected (or not synced yet).")
+
+    if schedules_in:
+        safe_idx = min(max(0, active_idx), len(schedules_in) - 1)
+        target_sched = schedules_in[safe_idx]
+        target_ids = {_norm(s["id"]) for s in target_sched}
+
+        keep_list, add_list, drop_list = [], [], []
+        for s in target_sched:
+            sid = _norm(s["id"])
+            st_val = str(s.get("status", "")).strip()
+            if sid in enrolled_set or st_val in ("مسجلة", "مضافة"):
+                keep_list.append(s)
+            else:
+                add_list.append(s)
+
+        for code, info in enrolled_by_code.items():
+            # Never propose dropping a "مضافة" (enrolled-only) course
+            if info["id"] not in target_ids and info.get("status") != "مضافة":
+                drop_list.append((code, info))
+
+        lines.extend([
+            "",
+            f"## 2. TARGET ACTION PLAN (Selected: Schedule #{safe_idx + 1:03d})",
+            "### DROP / REPLACE (تعديل / حذف) — only if replacement section is OPEN (مفتوحة):",
+        ])
+        if drop_list:
+            for code, info in drop_list:
+                lines.append(
+                    f"- REPLACE `{code}` ({info['name']}) | **Old Shuba:** `{info['id']}` | {info['teacher']}"
+                )
+        else:
+            lines.append("- Nothing to drop or replace.")
+
+        lines.append("### ADD / SWITCH TO (إضافة / الشعبة الجديدة):")
+        if add_list:
+            for s in add_list:
+                st_label = str(s.get("status", "")).strip()
+                lines.append(
+                    f"- ADD `{s['code']}` ({s['name']}) | **New Shuba:** `{_norm(s['id'])}` | "
+                    f"Status: **{st_label}** | Teacher: {s['teacher']} | Time: {s['venue']}"
+                )
+        else:
+            lines.append("- Nothing to add (target schedule is already enrolled).")
+
+        lines.append("### KEEP (already enrolled / مضافة):")
+        if keep_list:
+            for s in keep_list:
+                lines.append(
+                    f"- KEEP `{s['code']}` | **Shuba:** `{_norm(s['id'])}` ({s['teacher']} — {s.get('status', 'مسجلة')})"
+                )
+        else:
+            lines.append("- None.")
+
+        # Backup schedules so Muse has fallbacks if a seat closes mid-action
+        lines.extend(["", "## 3. TOP BACKUP SCHEDULES (SHUBA IDs)"])
+        for i, sched in enumerate(schedules_in[:3], start=1):
+            summary = ", ".join(
+                f"{s['code']}=`{_norm(s['id'])}` ({s['status']})" for s in sched
+            )
+            lines.append(f"- **Schedule #{i:03d}:** {summary}")
+    else:
+        lines.extend([
+            "",
+            "## 2. TARGET ACTION PLAN",
+            "- No full conflict-free schedule currently matches all active filters.",
+        ])
+
+    # Include ranked teacher preferences & bans so Muse knows your rules
+    pref_lines = []
+    for subj_code, rules in subject_rules_in.items():
+        req = rules.get("require", [])
+        ban = rules.get("ban", [])
+        if req or ban:
+            req_str = " > ".join(f"#{i} {t}" for i, t in enumerate(req, start=1)) if req else "Any"
+            ban_str = ", ".join(ban) if ban else "None"
+            pref_lines.append(f"- `{subj_code}` | **Priority:** {req_str} | **Banned:** {ban_str}")
+
+    if pref_lines:
+        lines.extend(["", "## 4. TEACHER PREFERENCES & BANS"] + pref_lines)
+
+    lines.extend([
+        "",
+        "## 5. SAFETY RULES FOR AGENT",
+        "1. Never drop or touch any course marked **مضافة** (enrolled-only outside matrooha).",
+        "2. Verify the target ADD section (شعبة) is OPEN (مفتوحة) before editing an enrolled section.",
+        "3. Use the Edit button + تثبيت image button inside الحذف والإضافة (never click the ✖ delete button when switching sections).",
+    ])
+
+    return "\n".join(lines)
+
+
+muse_brief_md = build_muse_jadwal_brief(
+    raw_df,
+    enrolled_ids,
+    subject_rules,
+    schedules,
+    st.session_state.get("sched_idx", 0),
+    updated_str,
+)
+
+# Save locally for quick access
+try:
+    with open("muse_brief.md", "w", encoding="utf-8") as f:
+        f.write(muse_brief_md)
+except Exception:
+    pass
+
+# Sidebar panel: copy brief or push to GitHub on demand (avoids auto-commit spam)
+with st.sidebar.expander("🤖 Muse App Brief", expanded=False):
+    st.markdown(
+        "<p style='color:#a0a0a0; font-size:12px; padding-bottom:10px;'>"
+        "Feed your live schedules, enrolled/مضافة sections, and teacher rankings into the Muse app."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+    if st.button("🚀 Push Brief to GitHub for Muse", use_container_width=True):
+        if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
+            try:
+                g = Github(st.secrets["GITHUB_TOKEN"])
+                repo = g.get_repo(st.secrets["GITHUB_REPO"])
+                push_to_github(repo, "muse_brief.md", muse_brief_md, "Updated Muse agent jadwal brief")
+                st.success("✅ Pushed `muse_brief.md` to GitHub!")
+            except Exception as e:
+                st.error(f"Push failed: {e}")
+        else:
+            st.warning("GitHub secrets not configured.")
+
+    st.code(muse_brief_md, language="markdown")
