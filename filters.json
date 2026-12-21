@@ -16,30 +16,30 @@
   "preset_all": false,
   "preset_evening": false,
   "preset_except_mon": false,
-  "preset_morning": true,
+  "preset_morning": false,
   "preset_only_mon": false,
   "prev_slide_2": [
     8,
-    12
+    17
   ],
   "slide_1": [
     8,
-    12
+    17
   ],
   "slide_2": [
     8,
-    12
+    17
   ],
   "slide_3": [
     8,
-    12
+    17
   ],
   "slide_4": [
     8,
-    12
+    17
   ],
   "slide_5": [
     8,
-    12
+    17
   ]
 }
